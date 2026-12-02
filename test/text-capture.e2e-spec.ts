@@ -35,6 +35,8 @@ describe('TEXT direct and screenshot→OCR public workflow', () => {
     analysis: {
       create: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn(),
+      findUniqueOrThrow: jest.fn(),
       findUnique: jest.fn(),
       findFirst: jest.fn(),
     },
@@ -108,8 +110,41 @@ describe('TEXT direct and screenshot→OCR public workflow', () => {
       return row;
     });
     db.analysis.update.mockImplementation(async ({ where, data }) => {
-      const row = rows.get(where.id)!;
-      Object.assign(row, data);
+      const row = rows.get(where.id);
+      if (
+        !row ||
+        (where.type && row.type !== where.type) ||
+        (where.status && row.status !== where.status)
+      ) {
+        throw new Prisma.PrismaClientKnownRequestError('missing row', {
+          code: 'P2025',
+          clientVersion: 'test',
+        });
+      }
+      Object.assign(row, data, { updatedAt: new Date() });
+      return row;
+    });
+    db.analysis.updateMany.mockImplementation(async ({ where, data }) => {
+      const row = rows.get(where.id);
+      if (
+        !row ||
+        row.type !== where.type ||
+        !where.status.in.includes(row.status) ||
+        (where.updatedAt && row.updatedAt > where.updatedAt.lte)
+      ) {
+        return { count: 0 };
+      }
+      Object.assign(row, data, { updatedAt: new Date() });
+      return { count: 1 };
+    });
+    db.analysis.findUniqueOrThrow.mockImplementation(async ({ where }) => {
+      const row = rows.get(where.id);
+      if (!row) {
+        throw new Prisma.PrismaClientKnownRequestError('missing row', {
+          code: 'P2025',
+          clientVersion: 'test',
+        });
+      }
       return row;
     });
     db.analysis.findUnique.mockImplementation(

@@ -262,6 +262,115 @@ dbDescribe(
         }),
       ).toBe(1);
     });
+    it.each(['QUEUED', 'ANALYZING'] as const)(
+      'returns 409 for a recent %s claim, then atomically fails it after the grace period',
+      async (status) => {
+        const key = randomUUID();
+        const first = await post(undefined, key).expect(202);
+        const id = first.body.result.analysisId;
+        const where = { id };
+        const completed = await prisma.analysis.findUniqueOrThrow({ where });
+        const recent = new Date(Date.now() - 30000);
+        await prisma.analysis.update({
+          where,
+          data: { status, updatedAt: recent, completedAt: null },
+        });
+        const inProgress = await post(undefined, key).expect(409);
+        expect(inProgress.body.code).toBe('COMMON409');
+        expect(
+          await prisma.analysis.findUniqueOrThrow({ where }),
+        ).toMatchObject({
+          status,
+          updatedAt: recent,
+        });
+
+        await prisma.analysis.update({
+          where,
+          data: { updatedAt: new Date(Date.now() - 62000) },
+        });
+        const recovered = await Promise.all(
+          Array.from({ length: 4 }, () => post(undefined, key).expect(503)),
+        );
+        for (const response of recovered) {
+          expect(response.body.code).toBe('ANALYSIS503');
+        }
+        const failed = await prisma.analysis.findUniqueOrThrow({ where });
+        expect(failed).toMatchObject({
+          status: 'FAILED',
+          errorCode: 'ANALYSIS503',
+        });
+        expect(failed.completedAt).toBeInstanceOf(Date);
+
+        const repository = app.get(AnalysisRepository);
+        const storedResult = completed.textResult as unknown as Parameters<
+          AnalysisRepository['completeText']
+        >[1];
+        await expect(repository.analyzingText(id)).rejects.toMatchObject({
+          code: 'P2025',
+        });
+        await expect(
+          repository.completeText(id, storedResult),
+        ).rejects.toMatchObject({
+          code: 'P2025',
+        });
+        const replay = await post(undefined, key).expect(503);
+        expect(replay.body.code).toBe('ANALYSIS503');
+        expect(await prisma.analysis.findUniqueOrThrow({ where })).toEqual(
+          failed,
+        );
+        expect(transport).toHaveBeenCalledTimes(1);
+      },
+    );
+    it('keeps an old COMPLETED claim unchanged on replay and during stale recovery', async () => {
+      const key = randomUUID();
+      const first = await post(undefined, key).expect(202);
+      const id = first.body.result.analysisId;
+      const where = { id };
+      const saved = await prisma.analysis.update({
+        where,
+        data: { updatedAt: new Date(Date.now() - 120000) },
+      });
+      const repository = app.get(AnalysisRepository);
+      expect(await repository.expireStaleTextClaim(id, new Date())).toEqual(
+        saved,
+      );
+      expect(await repository.failText(id, 'ANALYSIS503')).toEqual({
+        count: 0,
+      });
+      await post(undefined, key).expect(202);
+      expect(await prisma.analysis.findUniqueOrThrow({ where })).toEqual(saved);
+      expect(transport).toHaveBeenCalledTimes(1);
+    });
+    it('lets only one of concurrent completion and stale recovery change the TEXT row', async () => {
+      const first = await post(undefined, randomUUID()).expect(202);
+      const id = first.body.result.analysisId;
+      const where = { id };
+      const row = await prisma.analysis.update({
+        where,
+        data: { status: 'ANALYZING', updatedAt: new Date(Date.now() - 120000) },
+      });
+      const repository = app.get(AnalysisRepository);
+      const storedResult = row.textResult as unknown as Parameters<
+        AnalysisRepository['completeText']
+      >[1];
+      const [completion, recovery] = await Promise.allSettled([
+        repository.completeText(id, storedResult),
+        repository.expireStaleTextClaim(id, new Date()),
+      ]);
+      expect(recovery.status).toBe('fulfilled');
+      const current = await prisma.analysis.findUniqueOrThrow({ where });
+      if (completion.status === 'fulfilled') {
+        expect(current).toEqual(completion.value);
+        expect(current.status).toBe('COMPLETED');
+      } else {
+        expect(completion.reason).toMatchObject({ code: 'P2025' });
+        expect(current).toMatchObject({
+          status: 'FAILED',
+          errorCode: 'ANALYSIS503',
+        });
+      }
+      expect(current.textResult).toEqual(row.textResult);
+    });
     it.each([401, 403, 422, 500, 503])(
       'persists HTTP %i failure and does not automatically retry',
       async (status) => {
@@ -303,9 +412,10 @@ dbDescribe(
     it('preserves initial provider failure even when FAILED persistence fails', async () => {
       transport.mockRejectedValueOnce(new TypeError('private network'));
       jest
-        .spyOn(app.get(AnalysisRepository), 'fail')
+        .spyOn(app.get(AnalysisRepository), 'failText')
         .mockRejectedValueOnce(new Error('private DB'));
       const response = await post().expect(503);
+      expect(app.get(AnalysisRepository).failText).toHaveBeenCalledTimes(1);
       expect(response.body.code).toBe('ANALYSIS503');
       expect(JSON.stringify(response.body)).not.toContain('private');
     });
