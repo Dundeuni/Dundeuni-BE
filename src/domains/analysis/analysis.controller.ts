@@ -121,7 +121,12 @@ export class AnalysisController {
               format: 'date-time',
               nullable: true,
             },
-            expiresAt: { type: 'string', format: 'date-time' },
+            expiresAt: {
+              type: 'string',
+              format: 'date-time',
+              description:
+                'ANALYSIS_RETENTION_SECONDS에 따른 신규 IMAGE 만료 시각. 최대 30일이며 더 짧은 설정은 유지합니다.',
+            },
           },
         },
       },

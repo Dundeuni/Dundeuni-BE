@@ -158,7 +158,16 @@ dbDescribe('physical expiry cleanup in an isolated PostgreSQL schema', () => {
   );
   it('physically removes expired parent/model data, preserves live rows, and never triggers AI on history reads', async () => {
     const expired = await create(new Date(Date.now() - 1000), {
-      modelResults: { create: model },
+      modelResults: {
+        create: [
+          model,
+          {
+            ...model,
+            kind: 'MANIPULATION',
+            decision: 'MANIPULATION_SUSPECTED',
+          },
+        ],
+      },
     });
     const live = await create(new Date(Date.now() + 60000), {
       userId: 'other-owner',
@@ -167,41 +176,50 @@ dbDescribe('physical expiry cleanup in an isolated PostgreSQL schema', () => {
     expect(
       await prisma.analysis.findUnique({ where: { id: expired.id } }),
     ).not.toBeNull();
-    await request(app.getHttpServer())
-      .get(`/api/analysis/history/${expired.id}`)
-      .auth(historyToken('expiry-owner'), { type: 'bearer' })
-      .expect(404);
-    const cleanup = new AnalysisExpiryCleanupService(
-      repository,
-      new ConfigService(),
-    );
-    await cleanup.runOnce();
-    await cleanup.onModuleDestroy();
-    expect(
-      await prisma.analysis.findUnique({ where: { id: expired.id } }),
-    ).toBeNull();
-    expect(
-      await prisma.analysisModelResult.count({
-        where: { analysisId: expired.id },
-      }),
-    ).toBe(0);
-    expect(
-      await prisma.analysis.findUnique({ where: { id: live.id } }),
-    ).not.toBeNull();
-    expect(
-      await prisma.analysisModelResult.count({
-        where: { analysisId: live.id },
-      }),
-    ).toBe(1);
-    await request(app.getHttpServer())
-      .get(`/api/analysis/history/${expired.id}`)
-      .auth(historyToken('expiry-owner'), { type: 'bearer' })
-      .expect(404);
-    const response = await request(app.getHttpServer())
-      .get('/api/analysis/history')
-      .auth(historyToken('expiry-owner'), { type: 'bearer' })
-      .expect(200);
-    expect(response.body.result.items).toEqual([]);
+    const transport = jest
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('History must not call Gemini'));
+    try {
+      await request(app.getHttpServer())
+        .get(`/api/analysis/history/${expired.id}`)
+        .auth(historyToken('expiry-owner'), { type: 'bearer' })
+        .expect(404);
+
+      const cleanup = new AnalysisExpiryCleanupService(
+        repository,
+        new ConfigService(),
+      );
+      await cleanup.runOnce();
+      await cleanup.onModuleDestroy();
+      expect(
+        await prisma.analysis.findUnique({ where: { id: expired.id } }),
+      ).toBeNull();
+      expect(
+        await prisma.analysisModelResult.count({
+          where: { analysisId: expired.id },
+        }),
+      ).toBe(0);
+      expect(
+        await prisma.analysis.findUnique({ where: { id: live.id } }),
+      ).not.toBeNull();
+      expect(
+        await prisma.analysisModelResult.count({
+          where: { analysisId: live.id },
+        }),
+      ).toBe(1);
+      await request(app.getHttpServer())
+        .get(`/api/analysis/history/${expired.id}`)
+        .auth(historyToken('expiry-owner'), { type: 'bearer' })
+        .expect(404);
+      const response = await request(app.getHttpServer())
+        .get('/api/analysis/history')
+        .auth(historyToken('expiry-owner'), { type: 'bearer' })
+        .expect(200);
+      expect(response.body.result.items).toEqual([]);
+      expect(transport).not.toHaveBeenCalled();
+    } finally {
+      transport.mockRestore();
+    }
   });
   it('limits each atomic batch and removes the remaining backlog on later runs', async () => {
     const now = new Date();

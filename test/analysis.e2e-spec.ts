@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { AnalysisExpiryCleanupService } from '../src/domains/analysis/analysis-expiry-cleanup.service';
 import { createHmac } from 'node:crypto';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
@@ -249,18 +250,43 @@ describe('IMAGE analysis API', () => {
     await post().field('type', 'TEXT').field('text', 'example').expect(400);
     expect(provider.analyze).not.toHaveBeenCalled();
   });
-  it.each(['2592000', '2592001'])(
-    'applies the maximum 30-day expiry at IMAGE creation: %s',
+  it.each([
+    ['86400', 1],
+    ['604800', 7],
+    ['1209600', 14],
+    ['2592000', 30],
+    ['2592001', 30],
+    ['2678400', 30],
+  ])('stores IMAGE expiry for %s seconds at %i days', async (value, days) => {
+    retentionSeconds = value;
+    const before = Date.now();
+    const response = await upload().expect(202);
+    const after = Date.now();
+    const stored = rows.get(response.body.result.analysisId)!;
+    expect(response.body.result.expiresAt).toBe(stored.expiresAt.toISOString());
+    expect(stored.expiresAt.getTime()).toBeGreaterThanOrEqual(
+      before + days * 86400000,
+    );
+    expect(stored.expiresAt.getTime()).toBeLessThanOrEqual(
+      after + days * 86400000,
+    );
+  });
+  it.each(['0', '-1', 'invalid'])(
+    'rejects invalid retention configuration %s',
     async (value) => {
       retentionSeconds = value;
-      const before = Date.now();
-      const response = await upload().expect(202);
-      const after = Date.now();
-      const expires = Date.parse(response.body.result.expiresAt);
-      expect(expires).toBeGreaterThanOrEqual(before + 30 * 86400000);
-      expect(expires).toBeLessThanOrEqual(after + 30 * 86400000);
+      const response = await upload().expect(500);
+      expect(response.body.code).toBe('COMMON500');
+      expect(repository.create).not.toHaveBeenCalled();
+      expect(provider.analyze).not.toHaveBeenCalled();
+      expect(usage.reserveAiUsage).not.toHaveBeenCalled();
     },
   );
+  it('documents a 30-day default in the environment template', () => {
+    expect(readFileSync('.env.example', 'utf8')).toMatch(
+      /^ANALYSIS_RETENTION_SECONDS=2592000$/m,
+    );
+  });
   it('requires authentication before any image side effects', async () => {
     await request(app.getHttpServer())
       .post('/api/analysis')
@@ -389,6 +415,23 @@ describe('IMAGE analysis API', () => {
       new DocumentBuilder().addBearerAuth().build(),
     );
     const operation = doc.paths['/api/analysis'].post!;
+    expect(operation.responses['202']).toMatchObject({
+      content: {
+        'application/json': {
+          schema: {
+            properties: {
+              result: {
+                properties: {
+                  expiresAt: {
+                    description: expect.stringContaining('최대 30일'),
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
     expect(operation.security).toEqual([{ bearer: [] }]);
     expect(operation.requestBody).toMatchObject({
       content: {

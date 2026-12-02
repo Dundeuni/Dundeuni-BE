@@ -51,7 +51,7 @@ IMAGE는 `summaryStatus=COMPLETED`인 저장 Gemini 요약을 `targetSummary`로
 
 ## GET /api/analysis/history/:analysisId
 
-본인·미만료 기록만 조회하며 외부 분석 서비스를 재호출하지 않는다. DB에서 선택한 공통 필드만 반환한다.
+본인·미만료 기록만 조회하며 외부 분석 서비스를 재호출하지 않는다. 저장된 공통 필드와 검사 유형별 상세를 반환한다.
 
 ```json
 {
@@ -67,7 +67,15 @@ IMAGE는 `summaryStatus=COMPLETED`인 저장 Gemini 요약을 `targetSummary`로
     "reasons": [{ "description": "저장된 분석 근거" }],
     "createdAt": "2026-11-21T10:00:00.000Z",
     "completedAt": "2026-11-21T10:00:01.000Z",
-    "detail": { "summary": "저장된 Gemini 요약본", "summaryStatus": "COMPLETED", "summaryModel": "gemini-stored-model", "summarizedAt": "2026-11-21T10:00:02.000Z" }
+    "expiresAt": "2026-12-21T10:00:00.000Z",
+    "detail": {
+      "summary": "저장된 Gemini 요약본",
+      "summaryStatus": "COMPLETED",
+      "summaryModel": "gemini-stored-model",
+      "summarizedAt": "2026-11-21T10:00:02.000Z",
+      "imageResultStatus": null,
+      "modelResults": []
+    }
   }
 }
 ```
@@ -75,7 +83,7 @@ IMAGE는 `summaryStatus=COMPLETED`인 저장 Gemini 요약을 `targetSummary`로
 진행 중·실패 기록도 저장 상태 그대로 반환하며 없는 점수/완료 시각/근거를 만들지 않는다.
 `reasons`는 저장된 description만 허용하고 임의 JSON 내부 필드를 내보내지 않는다.
 `userId`, `requestHash`, raw payload, 원본 이미지, 내부 모델 필드는 노출하지 않는다.
-IMAGE `detail`은 `summary`, `summaryStatus`, `summaryModel`, `summarizedAt`의 저장값을 반환한다. 다른 유형은 후속 구현 전까지 `null`이다.
+IMAGE `detail`은 저장된 요약 필드와 `imageResultStatus`, 공개 모델별 결과 `modelResults`를 반환한다. 다른 유형은 후속 구현 전까지 `null`이다.
 
 ## DELETE /api/analysis/history/:analysisId
 
@@ -84,7 +92,12 @@ IMAGE `detail`은 `summary`, `summaryStatus`, `summaryModel`, `summarizedAt`의 
 별도 조회 후 삭제하는 방식의 소유권/동시성 경합을 피한다. 성공은 HTTP 200:
 
 ```json
-{"isSuccess":true,"code":"ANALYSIS200","message":"검사 기록 삭제에 성공했습니다.","result":{"deletedCount":1}}
+{
+  "isSuccess": true,
+  "code": "ANALYSIS200",
+  "message": "검사 기록 삭제에 성공했습니다.",
+  "result": { "deletedCount": 1 }
+}
 ```
 
 ## DELETE /api/analysis/history
@@ -104,10 +117,10 @@ IMAGE `detail`은 `summary`, `summaryStatus`, `summaryModel`, `summarizedAt`의 
   병합하지 않고 전용 History 조회 projection만 구현했다.
 - 현재 dev의 AnalysisType은 `IMAGE/TEXT/URL`이다. SCREEN/PHONE은 각 기능 브랜치가 enum과 저장 기능을
   통합한 후 같은 통합 목록에 포함된다. 이 브랜치에서 enum을 임의로 추가하거나 유형을 위장하지 않는다.
-- IMAGE 저장 Gemini 요약은 이 브랜치에서 연동한다. IMAGE/SCREEN 모델별 상세, TEXT 결과, PHONE 마스킹 대상 요약/위험도/상세는 각 기능 브랜치의 후속 범위다.
+- IMAGE 저장 Gemini 요약과 모델별 상세는 이 브랜치에서 조회한다. SCREEN 모델별 상세, TEXT 결과, PHONE 마스킹 대상 요약/위험도/상세는 각 기능 브랜치의 후속 범위다.
   후속 테이블의 삭제 Cascade와 응답 개인정보 projection도 통합 시 확인해야 한다.
 - 요금제/구독 모델과 요금제별 기록 기간·개수 정책은 정의되어 있지 않다. 임의 무료/유료 제한은 추가하지 않는다.
-  현재 생성 시 `ANALYSIS_RETENTION_SECONDS`로 저장된 expiresAt만 적용한다. `.env.example`의 86400은 개발용 제안값이다.
+  현재 생성 시 `ANALYSIS_RETENTION_SECONDS`로 저장된 expiresAt만 적용한다. `.env.example`의 기본값은 2592000초(30일)이다.
   신규 IMAGE는 보관 기간을 최대 30일로 제한한다. 기존 행의 보관 기한은 변경하지 않으며 만료 기록은 배치 작업으로 실제 삭제한다.
 - 사용량 정책과 이력 기록 동의/요금제 변경 시 소급 정책은 별도 정의가 필요하다.
 

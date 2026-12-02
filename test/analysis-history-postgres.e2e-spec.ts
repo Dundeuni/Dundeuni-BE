@@ -90,6 +90,9 @@ dbDescribe('history HTTP→Prisma→isolated PostgreSQL', () => {
       reasons: [{ description: '합성 분석 근거' }],
       modelVersion: 'synthetic-model',
     });
+    const existing = await create(owner, {
+      expiresAt: new Date(Date.now() + 45 * 86400000),
+    });
     const bytes = await sharp({
       create: { width: 4, height: 4, channels: 3, background: 'white' },
     })
@@ -144,11 +147,17 @@ dbDescribe('history HTTP→Prisma→isolated PostgreSQL', () => {
             summarizedAt: summarizedAt.toISOString(),
           },
         });
-        expect((await get().expect(200)).body.result.items[0]).toMatchObject({
-          targetSummary: summary,
-          aiRiskLevel: 'CAUTION',
-          createdAt: before.createdAt.toISOString(),
-        });
+        const list = await get().expect(200);
+        expect(list.body.result.items).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              analysisId: id,
+              targetSummary: summary,
+              aiRiskLevel: 'CAUTION',
+              createdAt: before.createdAt.toISOString(),
+            }),
+          ]),
+        );
         expect(JSON.stringify(response.body)).not.toMatch(
           /requestHash|userId|file|buffer|imageUrl|apiKey|prompt/,
         );
@@ -159,6 +168,9 @@ dbDescribe('history HTTP→Prisma→isolated PostgreSQL', () => {
         .expect(404);
       expect(provider.analyze).toHaveBeenCalledTimes(1);
       expect(transport).not.toHaveBeenCalled();
+      expect(
+        await prisma.analysis.findUniqueOrThrow({ where: { id: existing.id } }),
+      ).toEqual(existing);
       const after = await prisma.analysis.findUniqueOrThrow({ where: { id } });
       expect(after.status).toBe(before.status);
       expect(after.completedAt).toEqual(before.completedAt);
