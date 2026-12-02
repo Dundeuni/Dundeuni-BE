@@ -110,6 +110,19 @@ export class AnalysisRepository {
       return { analysis, claimed: false };
     }
   }
+  async expireStaleTextClaim(id: string, cutoff: Date) {
+    await this.prisma.analysis.updateMany({
+      where: {
+        id,
+        type: AnalysisType.TEXT,
+        status: { in: ['QUEUED', 'ANALYZING'] },
+        updatedAt: { lte: cutoff },
+      },
+      data: { status: 'FAILED', errorCode: 'ANALYSIS503', completedAt: new Date() },
+    });
+    return this.prisma.analysis.findUniqueOrThrow({ where: { id } });
+  }
+
   completeText(id: string, result: StoredTextRiskResult) {
     return this.prisma.analysis.update({
       where: { id, type: AnalysisType.TEXT, status: 'ANALYZING' },
@@ -122,6 +135,18 @@ export class AnalysisRepository {
     });
   }
 
+  analyzingText(id: string) {
+    return this.prisma.analysis.update({
+      where: { id, type: AnalysisType.TEXT, status: 'QUEUED' },
+      data: { status: 'ANALYZING' },
+    });
+  }
+  failText(id: string, errorCode: string) {
+    return this.prisma.analysis.updateMany({
+      where: { id, type: AnalysisType.TEXT, status: { in: ['QUEUED', 'ANALYZING'] } },
+      data: { status: 'FAILED', errorCode, completedAt: new Date() },
+    });
+  }
   analyzing(id: string) {
     return this.prisma.analysis.update({
       where: { id },
