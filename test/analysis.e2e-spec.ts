@@ -321,12 +321,34 @@ describe('IMAGE analysis API', () => {
     await upload().expect(500);
     expect([...rows.values()][0].status).toBe('FAILED');
   });
-  it('releases a reservation even when failure persistence also fails', async () => {
-    provider.analyze.mockRejectedValueOnce(new Error('Provider unavailable'));
-    repository.fail.mockRejectedValueOnce(new Error('Database unavailable'));
-    await upload().expect(500);
-    expect(usage.releaseAiUsage).toHaveBeenCalledTimes(1);
-  });
+  it.each([
+    ['failure persistence', true, false],
+    ['usage release', false, true],
+    ['both cleanup operations', true, true],
+  ])(
+    'preserves ANALYSIS503 when %s fails',
+    async (_, failWrite, failRelease) => {
+      provider.analyze.mockRejectedValueOnce(new Error('Provider unavailable'));
+      if (failWrite) {
+        repository.fail.mockRejectedValueOnce(
+          new Error('Database unavailable'),
+        );
+      }
+      if (failRelease) {
+        usage.releaseAiUsage.mockRejectedValueOnce(
+          new Error('Usage DB unavailable'),
+        );
+      }
+      const result = await upload().expect(503);
+      expect(result.body.code).toBe('ANALYSIS503');
+      const row = [...rows.values()][0];
+      expect(repository.fail).toHaveBeenCalledTimes(1);
+      expect(repository.fail).toHaveBeenCalledWith(row.id, 'ANALYSIS503');
+      expect(usage.releaseAiUsage).toHaveBeenCalledTimes(1);
+      expect(usage.releaseAiUsage).toHaveBeenCalledWith(row.userId, row.id);
+      expect(row.status).toBe(failWrite ? 'ANALYZING' : 'FAILED');
+    },
+  );
   it('handles Usage quota exceeded', async () => {
     const { ApiError } = await import('../src/common/http/api-error');
     usage.reserveAiUsage.mockRejectedValueOnce(
