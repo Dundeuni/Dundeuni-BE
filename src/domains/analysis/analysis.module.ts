@@ -1,4 +1,5 @@
 import { UploadedImageCleanupInterceptor } from './uploaded-image-cleanup.interceptor';
+import { AuthModule } from '../auth/auth.module';
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { MulterModule } from '@nestjs/platform-express';
@@ -17,6 +18,7 @@ import {
 
 @Module({
   imports: [
+    AuthModule,
     MulterModule.registerAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService) => {
