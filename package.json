@@ -14,12 +14,16 @@
     "test:e2e": "jest --config ./test/jest-e2e.json",
     "typecheck": "tsc --noEmit",
     "prisma:generate": "prisma generate",
-    "prisma:migrate": "prisma migrate deploy"
+    "prisma:migrate": "prisma migrate deploy",
+    "local:setup": "node scripts/setup-local.cjs",
+    "local:db:stop": "docker compose -f compose.local.yml stop postgres",
+    "test:auth": "jest --config ./test/jest-e2e.json --runInBand --runTestsByPath test/auth.e2e-spec.ts test/auth-postgres.e2e-spec.ts"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.1",
     "@nestjs/config": "^4.0.0",
     "@nestjs/core": "^11.0.1",
+    "@nestjs/jwt": "^11.0.2",
     "@nestjs/platform-express": "^11.0.1",
     "@nestjs/swagger": "^11.0.0",
     "@prisma/client": "^6.19.3",
