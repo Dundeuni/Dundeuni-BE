@@ -6,8 +6,7 @@ AI 생성·변조 가능성과 사기 위험은 하나의 점수로 합치지 �
 
 ## POST /api/analysis — IMAGE
 
-로그인 미구현으로 AccessTokenGuard를 임시 주석 처리했다. Authorization 헤더 없이 요청할 수 있다.
-모든 요청은 임시 사용자 `development-user`로 저장한다. 로그인 구현 후 Guard와 인증 사용자 ID를 복원한다.
+모든 환경에서 `Authorization: Bearer <access-token>` 헤더가 필요하다. AccessTokenGuard가 검증한 JWT `sub`를 분석 소유자로 저장한다.
 
 요청은 `multipart/form-data`이며 필드는 `type=IMAGE`, `file`이다.
 DB `AnalysisType`은 IMAGE/TEXT/URL을 유지하며 SCREEN/TEXT 및 기존 URL 요청은 현재 400으로 거부한다.
@@ -18,6 +17,7 @@ MIME, 확장자, 파일 시그니처 및 크기를 확인한 후 sharp로 픽셀
 
 ```bash
 curl -X POST http://localhost:3000/api/analysis \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
   -F 'type=IMAGE' -F 'file=@sample.png'
 ```
 
@@ -69,14 +69,15 @@ status는 QUEUED/ANALYZING/COMPLETED/FAILED이다.
 공통 형식: `{ "isSuccess": false, "code": "COMMON400", "message": "...", "result": null }`.
 Analysis Controller에만 필터를 적용해 기존 Health 응답은 유지한다.
 
-| HTTP | code        | 상황                                                |
-| ---- | ----------- | --------------------------------------------------- |
+| HTTP | code        | 상황                                                                |
+| ---- | ----------- | ------------------------------------------------------------------- |
 | 400  | COMMON400   | type/file 누락, 빈/손상 이미지, IMAGE 이외의 type, 잘못된 multipart |
-| 413  | COMMON413   | 크기 초과                                           |
-| 415  | COMMON415   | MIME/확장자/시그니처 불일치                         |
-| 429  | USAGE429    | 이용량 초과 (Usage 연동 후 실제 적용)               |
-| 503  | ANALYSIS503 | Provider 미연동/장애/잘못된 결과/타임아웃/모두 실패 |
-| 500  | COMMON500   | DB 저장 실패, 내부 오류, 정책/인증 설정 누락        |
+| 401  | AUTH401     | 액세스 토큰 누락·무효·만료                                          |
+| 413  | COMMON413   | 크기 초과                                                           |
+| 415  | COMMON415   | MIME/확장자/시그니처 불일치                                         |
+| 429  | USAGE429    | 이용량 초과 (Usage 연동 후 실제 적용)                               |
+| 503  | ANALYSIS503 | Provider 미연동/장애/잘못된 결과/타임아웃/모두 실패                 |
+| 500  | COMMON500   | DB 저장 실패, 내부 오류, 정책/인증 설정 누락                        |
 
 ### DB·개인정보
 
@@ -88,7 +89,7 @@ IMAGE 유형+MIME+이미지 바이트 SHA-256을 requestHash로 저장하지만 
 
 원본 이미지와 파일 이름은 DB/디스크에 저장하지 않는다. 메모리 버퍼는 성공·실패·검증 실패 후 정리한다.
 검증 이전 multer 거부 시 버퍼는 요청 종료 후 해제된다. 이미지/토큰/민감정보를 로그에 출력하지 않는다.
-현재 userId는 임시 값 `development-user`로 저장하며 Auth/User 연동 후 인증 사용자 ID와 FK를 연결한다.
+분석 레코드의 `userId`는 검증된 JWT의 `sub`에서 가져온다.
 분석 근거는 최소 데이터로 JSON에 저장하며 실제 Provider가 원본 개인정보를 근거에 재출력하지 않도록 계약을 확정해야 한다.
 `ANALYSIS_RETENTION_SECONDS`로 expiresAt을 기록한다. 개발 예시 24시간은 확정 정책이 아니다.
 자동 삭제, 기록 저장 동의은 미구현이며 운영 전 확정이 필요하다. expiresAt 경과 자체가 재분석/차감을 유발하지 않는다.
@@ -122,7 +123,7 @@ API 통합 테스트는 Nest/multipart/Swagger를 실제 실행하고 Repository
 대상 내부 엔드포인트는 `POST /internal/v1/image-analyses`이다. 실제 HTTP 호출은 아직 구현하지 않았다.
 `image-analysis-v1.dto.ts`에 AI wire 타입과 BE 공개 projection 타입을 분리하고,
 `ImageAnalysisService.validateV1Response`에 알려진 계약 규칙 검증 진입점을 마련했다.
-기존 `POST /api/analysis` 요청·응답·HTTP 상태·파일 검증·인증 임시 비활성화 상태는 유지한다.
+기존 `POST /api/analysis` multipart 요청 형식과 응답·파일 검증 규약을 재사용한다.
 이 v1 구조 준비 단계에서는 GET 상세 조회를 추가하지 않았다. 이후 #89 구현은 아래 절을 따른다. 멱등성 키는 이전 제거 상태를 유지한다.
 Swagger components에 새 projection을 등록했지만 현재 POST 응답에 이를 추가하지 않는다.
 
@@ -326,7 +327,7 @@ Mock 요청에서도 analysisId/elementId UUID, requestId UUID v4, 미래 UTC RF
 
 ### 범위
 
-기존 공개 POST 응답·인증 임시 비활성화·development-user·멱등성 제거 상태 유지.
+POST 응답 형식과 키 없는 재요청 처리를 유지한다.
 기존 Prisma 스키마와 migration 변경 없음. 모델별 저장 whitelist 및 UNIQUE/부분 성공 보존 유지.
 실제 HTTP/추론/Gemini/FE 확장/heatmap 저장/SCREEN crop/큐·재시도/quota 구현 없음.
 
@@ -336,7 +337,7 @@ Mock 요청에서도 analysisId/elementId UUID, requestId UUID v4, 미래 UTC RF
 
 ### GET `/api/analysis/{analysisId}/summary`
 
-Body 없음. analysisId는 UUID. 현재 개발용 인증 생략 정책을 유지하며 `development-user` 기록만 조회한다. 인증 미들웨어/Guard가 적용되면 서버가 설정한 `request.user.id`로 조회한다. 인증 복원은 별도 작업이다.
+요청 본문은 없으며 `analysisId`는 UUID다. JWT `sub`와 소유자가 일치하는 미만료 기록의 요약을 조회한다.
 
 ```json
 {
@@ -353,15 +354,15 @@ Body 없음. analysisId는 UUID. 현재 개발용 인증 생략 정책을 유지
 }
 ```
 
-| 필드 | 타입 | Nullable | 설명 |
-| --- | --- | --- | --- |
-| result.analysisId | string(UUID) | F | 분석 ID |
-| result.summaryStatus | string | T | PENDING / COMPLETED / FAILED. 비활성화·기존 데이터·등록 전에는 null |
-| result.summary | string | T | 검증된 한국어 2~4문장, 최대 600자. 완료 외에는 null |
-| result.summaryModel | string | T | 완료 시 사용한 설정 모델명 |
-| result.summarizedAt | string(ISO 8601 UTC) | T | 완료 시각 |
+| 필드                 | 타입                 | Nullable | 설명                                                                |
+| -------------------- | -------------------- | -------- | ------------------------------------------------------------------- |
+| result.analysisId    | string(UUID)         | F        | 분석 ID                                                             |
+| result.summaryStatus | string               | T        | PENDING / COMPLETED / FAILED. 비활성화·기존 데이터·등록 전에는 null |
+| result.summary       | string               | T        | 검증된 한국어 6~10문장, 최대 1500자. 완료 외에는 null               |
+| result.summaryModel  | string               | T        | 완료 시 사용한 설정 모델명                                          |
+| result.summarizedAt  | string(ISO 8601 UTC) | T        | 완료 시각                                                           |
 
-200 ANALYSIS200: 상태 조회 성공(요약 실패도 조회는 성공). 400 COMMON400: UUID 오류. 404 COMMON404: 기록 없음/타인 기록/보관기간 만료. 500 COMMON500: 내부 오류. 오류는 기존 공통 envelope, result=null.
+200 ANALYSIS200: 상태 조회 성공(요약 실패도 조회는 성공). 400 COMMON400: UUID 오류. 401 AUTH401: 토큰 누락·무효·만료. 404 COMMON404: 기록 없음/타인 기록/보관기간 만료. 500 COMMON500: 내부 오류. 오류는 기존 공통 envelope, result=null.
 
 FE는 POST의 analysisId로 이 API를 폴링한다. PENDING이면 간격을 두고 다시 조회하고 COMPLETED/FAILED면 중단한다. null은 아직 등록되지 않았거나 요약 비활성화 상태이며 무한 폴링하지 않는다. 이미지 분석 결과와 요약 상태는 독립적이다.
 
@@ -412,7 +413,6 @@ npm run summary:recover -- <analysisId> --confirm
 
 이번 보완에는 Prisma 스키마 변경이나 추가 Migration이 없다.
 
-
 이번 로컬 단독 호출 검증: 설정된 `gemini-3.8-flash`, timeout 30000ms로 공개 인사말 요청을 1회 수행하여 성공했다(약 19.6초, 응답 5자). 이는 단독 연결 확인이며 운영 안정성 또는 실제 모델 결과의 구조화된 요약 성공 검증은 아니다. HTTP timeout과 요약 검증 timeout은 같은 설정을 사용한다. 현재 `.env`는 보완 작업에서 변경하지 않았다.
 
 DB 선점 SQL은 `CURRENT_TIMESTAMP AT TIME ZONE 'UTC'`로 TIMESTAMP(3) 예약/lease와 비교한다. 새 작업의 nextRunAt/createdAt도 명시적으로 UTC Date를 사용한다. PostgreSQL 세션이 Asia/Seoul인 환경에서 재시도 대기를 건너뛰거나 lease가 9시간 어긋나던 문제를 방지한다. 기존 데이터는 일괄 수정하지 않았으므로 이전 실패 작업은 관리자 복구 명령으로 재등록한다.
@@ -423,18 +423,17 @@ DB 선점 SQL은 `CURRENT_TIMESTAMP AT TIME ZONE 'UTC'`로 TIMESTAMP(3) 예약/l
 
 생성/인공지능/AI로/CuRe, 변조/조작/합성/TruFor 표현을 인식하고 관련 절 전체를 검사한다. 의심/가능성이 있음/징후·흔적 감지, 판단 어려움/불분명/판단할 수 없음, 신호·흔적 없음/발견되지 않음 등 동의어를 허용한다. FAILED는 실제 분석 실패 설명을, 미요청은 미분석 설명을 요구한다. 뒤 문장에서 판정을 뒤집거나 실패를 정상 결과로 서술하면 차단한다. 프롬프트는 두 모델을 주어가 명확한 별도 문장으로 설명하도록 요청한다. 규칙 기반 검증이므로 모든 자연어 표현을 이해하는 검증은 아니며, 허용되지 않은 표현은 원문 대신 diagnostic으로 확인해 회귀 테스트와 함께 보완한다.
 
-
 ## Issue #89 분석 결과 조회 및 비동기 요약 마무리
 
 ### GET `/api/analysis/{analysisId}`
 
-analysisId는 path UUID다. 기존 개발용 인증 상태를 유지하며 요청 사용자 또는 임시 사용자
-`development-user`의 보관 기한 내 결과만 조회한다.
-200 ANALYSIS200, 잘못된 UUID는 400 COMMON400, 없는/다른 사용자/만료된 기록은 404 COMMON404,
+analysisId는 path UUID다. JWT `sub`와 소유자가 일치하는 미만료 분석 결과를 조회한다.
+200 ANALYSIS200, 잘못된 UUID는 400 COMMON400, 토큰 누락·무효·만료는 401 AUTH401, 없는/다른 사용자/만료된 기록은 404 COMMON404,
 DB 오류는 500 COMMON500으로 기존 공통 envelope를 사용한다.
 
 ```bash
-curl http://localhost:3000/api/analysis/00000000-0000-4000-8000-000000000001
+curl -H "Authorization: Bearer $ACCESS_TOKEN" \
+  http://localhost:3000/api/analysis/00000000-0000-4000-8000-000000000001
 ```
 
 ```json
@@ -513,7 +512,6 @@ Gemini 실패는 모델 결과·분석 상태·errorCode·completedAt을 변경�
 - 기존 테스트: 503/504 재시도와 소진·네트워크·중복 선점/완료·등록 복구·서버 재시작 lease 회수.
 - Gemini 외부 통신은 테스트 대역으로 대체하며 실제 유료 서비스는 호출하지 않는다.
 
-
 ## Issue #97 위험도·근거·대응 안내 정규화
 
 #89 GET 상세 조회·Gemini 비동기 요약을 유지한다. POST 필드와 상태 코드는 유지하고,
@@ -521,11 +519,11 @@ Gemini 실패는 모델 결과·분석 상태·errorCode·completedAt을 변경�
 모델 이름은 기존 modelName(CuRe/TruFor)을 유지하며 model 별칭은 추가하지 않는다.
 종합 판정의 기존 enum도 유지한다. FE에서 SUSPECTED는 아래 기존 의심 판정값을 의미한다.
 
-| FE 의미 | overallResult.decision | 조건 |
-| --- | --- | --- |
-| SUSPECTED | GENERATION_OR_MANIPULATION_SUSPECTED | 성공 모델 중 하나라도 의심 |
-| INCONCLUSIVE | INCONCLUSIVE | 의심 신호 없이 실패·미요청·판단 불가 모델 존재 |
-| NO_CLEAR_SIGNAL | NO_CLEAR_SIGNAL | 두 모델 모두 성공하고 신호 없음 |
+| FE 의미         | overallResult.decision               | 조건                                           |
+| --------------- | ------------------------------------ | ---------------------------------------------- |
+| SUSPECTED       | GENERATION_OR_MANIPULATION_SUSPECTED | 성공 모델 중 하나라도 의심                     |
+| INCONCLUSIVE    | INCONCLUSIVE                         | 의심 신호 없이 실패·미요청·판단 불가 모델 존재 |
+| NO_CLEAR_SIGNAL | NO_CLEAR_SIGNAL                      | 두 모델 모두 성공하고 신호 없음                |
 
 모델 점수를 평균·합산하지 않는다. overallResult는 생성·변조 신호의 종합 판정이며
 aiRiskLevel은 기존 Provider의 별도 위험도 필드다. 위험 등급 정책 미확정 시 null을 유지한다.
@@ -578,5 +576,6 @@ Gemini summaryStatus(PENDING/COMPLETED/FAILED)는 요약 작업 상태다.
 - guides는 GET 전용 추가 필드다. POST 후 GET으로 상세·대응 안내를 받고 요약 상태는 /summary로 조회한다.
 - 고령층 대상 문구의 최종 UX 검토와 표시 순서는 FE/기획에서 확인한다.
 
-### 상세·요약 조회 인증
-GET /api/analysis/{analysisId} 및 /summary는 모든 환경에서 JWT Bearer가 필수다. JWT sub로 사용자 ID를 식별하며 상세 DB 조회에 id·userId·미만료 조건을 적용한다. 다른 사용자·만료·없는 기록은 COMMON404, 인증 누락·무효·만료는 AUTH401이다.
+### 생성·상세·요약 인증
+
+POST /api/analysis와 GET /api/analysis/{analysisId} 및 /summary는 모든 환경에서 JWT Bearer가 필수다. JWT sub로 사용자 ID를 식별하며 상세 DB 조회에 id·userId·미만료 조건을 적용한다. 다른 사용자·만료·없는 기록은 COMMON404, 인증 누락·무효·만료는 AUTH401이다.
