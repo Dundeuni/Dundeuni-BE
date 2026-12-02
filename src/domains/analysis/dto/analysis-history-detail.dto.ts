@@ -1,5 +1,5 @@
 import { ImageHistorySummaryDto } from './image-history-summary.dto';
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, getSchemaPath } from '@nestjs/swagger';
 import { AnalysisStatus, AnalysisType } from '@prisma/client';
 
 export class AnalysisHistoryReasonDto {
@@ -21,6 +21,8 @@ export class AnalysisHistoryDetailDto {
   completedAt!: string | null;
   @ApiProperty({
     type: 'object',
+    additionalProperties: true,
+    allOf: [{ $ref: getSchemaPath(ImageHistorySummaryDto) }],
     nullable: true,
     description:
       'IMAGE는 저장된 Gemini 요약과 모델별 상세 결과를 반환합니다. 다른 유형 상세는 후속 구현 전까지 null입니다.',

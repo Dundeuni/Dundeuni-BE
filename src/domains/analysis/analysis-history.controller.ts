@@ -11,6 +11,7 @@ import {
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
+  ApiExtraModels,
   ApiOperation,
   ApiParam,
   ApiResponse,
@@ -32,7 +33,10 @@ import {
   AnalysisHistoryErrorResponseDto,
 } from './dto/analysis-history-detail.dto';
 
+import { ImageHistorySummaryDto } from './dto/image-history-summary.dto';
+
 @ApiTags('Analysis history')
+@ApiExtraModels(ImageHistorySummaryDto)
 @ApiBearerAuth()
 @ApiResponse({
   status: 401,

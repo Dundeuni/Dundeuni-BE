@@ -75,9 +75,10 @@ describe('analysis history authenticated HTTP API', () => {
     db.analysis.count.mockImplementation(
       async ({ where }) => rows.filter((r) => matches(r, where)).length,
     );
-    db.analysis.findFirst.mockImplementation(
-      async ({ where }) => rows.find((r) => matches(r, where)) ?? null,
-    );
+    db.analysis.findFirst.mockImplementation(async ({ where }) => {
+      const stored = rows.find((r) => matches(r, where));
+      return stored ? { ...stored, modelResults: [] } : null;
+    });
     db.analysis.deleteMany.mockImplementation(async ({ where }) => {
       const count = rows.filter((r) => matches(r, where)).length;
       rows = rows.filter((r) => !matches(r, where));
@@ -195,7 +196,7 @@ describe('analysis history authenticated HTTP API', () => {
       expect(db.analysis.findMany).not.toHaveBeenCalled();
     },
   );
-  it('returns only stored common fields in a dedicated history detail response', async () => {
+  it('returns the stored common fields and IMAGE detail', async () => {
     const stored = row();
     rows.push(stored);
     const response = await get(`${base}/${stored.id}`).expect(200);
@@ -208,7 +209,10 @@ describe('analysis history authenticated HTTP API', () => {
       reasons: [{ description: '저장된 근거' }],
       createdAt: stored.createdAt.toISOString(),
       completedAt: stored.completedAt!.toISOString(),
+      expiresAt: stored.expiresAt.toISOString(),
       detail: {
+        imageResultStatus: null,
+        modelResults: [],
         summary: null,
         summaryStatus: null,
         summaryModel: null,
@@ -399,6 +403,8 @@ describe('analysis history authenticated HTTP API', () => {
       rows.push(stored);
       const response = await get(`${base}/${stored.id}`).expect(200);
       expect(response.body.result.detail).toEqual({
+        imageResultStatus: null,
+        modelResults: [],
         summary: null,
         summaryStatus: status,
         summaryModel: null,
@@ -451,6 +457,14 @@ describe('analysis history authenticated HTTP API', () => {
         expect.objectContaining({ name: 'limit' }),
       ]),
     );
+    expect(doc.components!.schemas!.AnalysisHistoryDetailDto).toMatchObject({
+      properties: {
+        detail: {
+          nullable: true,
+          allOf: [{ $ref: '#/components/schemas/ImageHistorySummaryDto' }],
+        },
+      },
+    });
     expect(doc.components!.schemas!.ImageHistorySummaryDto).toMatchObject({
       properties: {
         summary: { type: 'string', nullable: true },
