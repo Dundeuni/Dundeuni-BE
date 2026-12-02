@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Analysis } from '@prisma/client';
 import { createHash, randomUUID } from 'node:crypto';
@@ -11,6 +11,7 @@ import { ImageAnalysisService } from './image-analysis.service';
 
 @Injectable()
 export class AnalysisService {
+  private readonly logger = new Logger(AnalysisService.name);
   constructor(
     private readonly repository: AnalysisRepository,
     private readonly imageAnalysis: ImageAnalysisService,
@@ -119,8 +120,15 @@ export class AnalysisService {
         try {
           if (!modelFailureSaved)
             await this.repository.fail(analysis.id, body.code);
-        } finally {
-          if (reserved) await this.usage.releaseAiUsage(userId, analysis.id);
+        } catch {
+          this.logger.error('Failed to persist analysis failure state');
+        }
+        if (reserved) {
+          try {
+            await this.usage.releaseAiUsage(userId, analysis.id);
+          } catch {
+            this.logger.error('Failed to release analysis usage reservation');
+          }
         }
         throw apiError;
       }
