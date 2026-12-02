@@ -98,6 +98,19 @@ export class TextAiWorkflowService {
             'COMMON409',
             '만료된 키입니다. 새 키를 사용해 주세요.',
           );
+        const timeout = Number(
+          this.config.get<string>('AI_REQUEST_TIMEOUT_MS') ?? 30000,
+        );
+        if (
+          Number.isSafeInteger(timeout) &&
+          timeout > 0 &&
+          timeout <= 2147483647 &&
+          (analysis.status === 'QUEUED' || analysis.status === 'ANALYZING')
+        ) {
+          const cutoff = new Date(Date.now() - timeout - 60000);
+          if (analysis.updatedAt <= cutoff)
+            analysis = await this.repository.expireStaleTextClaim(analysis.id, cutoff);
+        }
         if (analysis.status === 'COMPLETED' && analysis.textResult !== null)
           return this.response(analysis);
         if (analysis.status === 'FAILED') {
@@ -126,7 +139,7 @@ export class TextAiWorkflowService {
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await this.repository.analyzing(analysis.id);
+      await this.repository.analyzingText(analysis.id);
       const timeout = Number(
         this.config.get<string>('AI_REQUEST_TIMEOUT_MS') ?? 30000,
       );
@@ -182,7 +195,7 @@ export class TextAiWorkflowService {
               'TEXT 분석 결과 저장에 실패했습니다.',
             );
       try {
-        await this.repository.fail(
+        await this.repository.failText(
           analysis.id,
           (failure.getResponse() as { code: string }).code,
         );
