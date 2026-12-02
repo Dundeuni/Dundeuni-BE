@@ -1,3 +1,4 @@
+import { withSummaryGuidance } from './fixtures/gemini-summary';
 const jwt = (sub = 'development-user') => {
   const h = Buffer.from(JSON.stringify({ alg: 'HS256' })).toString('base64url');
   const p = Buffer.from(
@@ -118,11 +119,24 @@ dbDescribe('V1 Prisma storage in isolated local schema', () => {
     await app.listen(0, '127.0.0.1');
   });
   it('scopes detail DB queries to the owner and active retention period', async () => {
-    const row = await repository.create('detail-owner', 'ownership', new Date(Date.now() + 60000));
-    expect(await repository.findWithModelResults(row.id, 'detail-owner')).not.toBeNull();
-    expect(await repository.findWithModelResults(row.id, 'other-user')).toBeNull();
-    await prisma.analysis.update({ where: { id: row.id }, data: { expiresAt: new Date(0) } });
-    expect(await repository.findWithModelResults(row.id, 'detail-owner')).toBeNull();
+    const row = await repository.create(
+      'detail-owner',
+      'ownership',
+      new Date(Date.now() + 60000),
+    );
+    expect(
+      await repository.findWithModelResults(row.id, 'detail-owner'),
+    ).not.toBeNull();
+    expect(
+      await repository.findWithModelResults(row.id, 'other-user'),
+    ).toBeNull();
+    await prisma.analysis.update({
+      where: { id: row.id },
+      data: { expiresAt: new Date(0) },
+    });
+    expect(
+      await repository.findWithModelResults(row.id, 'detail-owner'),
+    ).toBeNull();
   });
   afterAll(async () => {
     if (app) await app.close();
@@ -311,8 +325,9 @@ dbDescribe('V1 Prisma storage in isolated local schema', () => {
       const inputData = await repo.models(id);
       const input = summaryInput(inputData!.modelResults);
       const answer = JSON.stringify({
-        summary:
+        summary: withSummaryGuidance(
           'AI 생성 여부는 판단하기 어렵습니다. 이미지 변조 분석은 실패하여 판단할 수 없습니다.',
+        ),
         generationDecision: input.generation?.decision ?? null,
         manipulationDecision: input.manipulation?.decision ?? null,
         overallDecision: input.overallResult.decision,
@@ -655,8 +670,10 @@ dbDescribe('V1 Prisma storage in isolated local schema', () => {
   it.each(['COMPLETED', 'FAILED', 'TIMEOUT'] as const)(
     'runs POST→stored analysis GET→asynchronous Gemini %s without changing image results',
     async (outcome) => {
+      const owner = 'jwt-image-owner';
       const created = await request(app.getHttpServer())
         .post('/api/analysis')
+        .auth(jwt(owner), { type: 'bearer' })
         .field('type', 'IMAGE')
         .attach(
           'file',
@@ -666,13 +683,14 @@ dbDescribe('V1 Prisma storage in isolated local schema', () => {
         .expect(202);
       const id = created.body.result.analysisId;
       const before = (await repository.findWithModelResults(id))!;
+      expect(before.userId).toBe(owner);
       expect(before.summaryStatus).toBe('PENDING');
       expect(
         await prisma.analysisSummaryJob.count({ where: { analysisId: id } }),
       ).toBe(1);
       const detail = await request(app.getHttpServer())
         .get(`/api/analysis/${id}`)
-        .set('Authorization', `Bearer ${jwt()}`)
+        .set('Authorization', `Bearer ${jwt(owner)}`)
         .expect(200);
       expect(detail.body.result).toMatchObject(created.body.result);
       expect(detail.body.result.models.generation).toMatchObject({
@@ -686,9 +704,19 @@ dbDescribe('V1 Prisma storage in isolated local schema', () => {
       expect(detail.body.result.overallResult.decision).toBe(
         'GENERATION_OR_MANIPULATION_SUSPECTED',
       );
+      for (const path of [
+        `/api/analysis/${id}`,
+        `/api/analysis/${id}/summary`,
+      ]) {
+        const forbidden = await request(app.getHttpServer())
+          .get(path)
+          .auth(jwt('different-user'), { type: 'bearer' })
+          .expect(404);
+        expect(forbidden.body.code).toBe('COMMON404');
+      }
       const pending = await request(app.getHttpServer())
         .get(`/api/analysis/${id}/summary`)
-        .set('Authorization', `Bearer ${jwt()}`)
+        .set('Authorization', `Bearer ${jwt(owner)}`)
         .expect(200);
       expect(pending.body.result).toMatchObject({
         summaryStatus: 'PENDING',
@@ -702,8 +730,9 @@ dbDescribe('V1 Prisma storage in isolated local schema', () => {
         GEMINI_SUMMARY_MAX_ATTEMPTS: '1',
       });
       const client = new GeminiSummaryClient(config);
-      const text =
-        'AI 생성과 관련된 의심 신호가 감지되었습니다. 이미지 변조와 관련된 의심 신호가 감지되었습니다. 출처와 원본을 확인하는 것이 좋습니다.';
+      const text = withSummaryGuidance(
+        'AI 생성과 관련된 의심 신호가 감지되었습니다. 이미지 변조와 관련된 의심 신호가 감지되었습니다. 출처와 원본을 확인하는 것이 좋습니다.',
+      );
       const input = summaryInput(before.modelResults);
       const adapter = jest.spyOn(client, 'request');
       if (outcome === 'COMPLETED')
@@ -745,13 +774,13 @@ dbDescribe('V1 Prisma storage in isolated local schema', () => {
         (
           await request(app.getHttpServer())
             .get(`/api/analysis/${id}`)
-            .set('Authorization', `Bearer ${jwt()}`)
+            .set('Authorization', `Bearer ${jwt(owner)}`)
             .expect(200)
         ).body,
       ).toEqual(detail.body);
       const summary = await request(app.getHttpServer())
         .get(`/api/analysis/${id}/summary`)
-        .set('Authorization', `Bearer ${jwt()}`)
+        .set('Authorization', `Bearer ${jwt(owner)}`)
         .expect(200);
       expect(summary.body.result.summaryStatus).toBe(after.summaryStatus);
       expect(summary.body.result.summary).toBe(after.summary);

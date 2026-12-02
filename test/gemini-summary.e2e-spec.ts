@@ -1,3 +1,4 @@
+import { withSummaryGuidance } from './fixtures/gemini-summary';
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AnalysisModelResult } from '@prisma/client';
@@ -32,8 +33,9 @@ const rows = [
   model('MANIPULATION', 'MANIPULATION_SUSPECTED'),
 ];
 const input = summaryInput(rows);
-const summary =
-  'AI 생성과 관련된 의심 신호가 감지되었습니다. 이미지 변조와 관련된 의심 신호가 감지되었습니다. 출처와 원본을 확인하는 것이 좋습니다.';
+const summary = withSummaryGuidance(
+  'AI 생성과 관련된 의심 신호가 감지되었습니다. 이미지 변조와 관련된 의심 신호가 감지되었습니다. 출처와 원본을 확인하는 것이 좋습니다.',
+);
 const response = (value = summary, data = input) =>
   JSON.stringify({
     summary: value,
@@ -67,7 +69,8 @@ describe('Gemini structured client and privacy', () => {
     '{}',
     'not json',
     response(''),
-    response('가'.repeat(601)),
+    response('가'.repeat(1501)),
+    response('AI 생성 의심 신호가 있습니다. 이미지 변조 의심 신호가 있습니다.'),
     response('조작된 이미지입니다. 사기 확률은 80%입니다.'),
   ])('rejects invalid response %#', async (text) => {
     jest.spyOn(client, 'request').mockResolvedValue(text);
@@ -84,7 +87,11 @@ describe('Gemini structured client and privacy', () => {
     ).toThrow();
     expect(() =>
       validateSummary(
-        response('AI 생성 신호는 없습니다. 이미지 변조 신호는 없습니다.'),
+        response(
+          withSummaryGuidance(
+            'AI 생성 신호는 없습니다. 이미지 변조 신호는 없습니다.',
+          ),
+        ),
         input,
       ),
     ).toThrow();
@@ -268,15 +275,17 @@ describe('Gemini structured client and privacy', () => {
     'AI 생성의 흔적이 보입니다. 이미지 합성 가능성이 높습니다.',
     'AI 생성 의심 신호가 있습니다. 이미지 변조 의심 신호가 있습니다. 이것만으로 진위를 단정할 수 없습니다.',
   ])('accepts synonymous suspicion %#', (text) => {
-    expect(validateSummary(response(text), input)).toBe(text);
+    const detailed = withSummaryGuidance(text);
+    expect(validateSummary(response(detailed), input)).toBe(detailed);
   });
   it('accepts synonymous no-signal and uncertainty separately', () => {
     const data = summaryInput([
       model('GENERATION', 'INCONCLUSIVE'),
       model('MANIPULATION', 'NO_CLEAR_MANIPULATION_SIGNAL'),
     ]);
-    const text =
-      '인공지능으로 만들어졌는지는 불분명합니다. 이미지 조작의 흔적은 발견되지 않았습니다.';
+    const text = withSummaryGuidance(
+      '인공지능으로 만들어졌는지는 불분명합니다. 이미지 조작의 흔적은 발견되지 않았습니다.',
+    );
     expect(validateSummary(response(text, data), data)).toBe(text);
   });
   it('does not confuse inconclusive with absence of evidence', () => {
@@ -284,19 +293,23 @@ describe('Gemini structured client and privacy', () => {
       model('GENERATION', 'INCONCLUSIVE'),
       model('MANIPULATION', 'INCONCLUSIVE'),
     ]);
-    const text =
-      'AI 생성 여부는 명확하지 않습니다. 이미지 변조 여부는 확실하게 판단할 수 없습니다.';
+    const text = withSummaryGuidance(
+      'AI 생성 여부는 명확하지 않습니다. 이미지 변조 여부는 확실하게 판단할 수 없습니다.',
+    );
     expect(validateSummary(response(text, data), data)).toBe(text);
   });
   it('accepts failed vs unrequested explanations but does not call failure success', () => {
     const data = summaryInput([model('GENERATION', null, 'FAILED')]);
-    const text =
-      'AI 생성 분석은 오류로 완료되지 않았습니다. 이미지 변조 분석은 요청되지 않았습니다.';
+    const text = withSummaryGuidance(
+      'AI 생성 분석은 오류로 완료되지 않았습니다. 이미지 변조 분석은 요청되지 않았습니다.',
+    );
     expect(validateSummary(response(text, data), data)).toBe(text);
     expect(() =>
       validateSummary(
         response(
-          'AI 생성의 뚜렷한 신호는 없습니다. 이미지 변조는 분석하지 않았습니다.',
+          withSummaryGuidance(
+            'AI 생성의 뚜렷한 신호는 없습니다. 이미지 변조는 분석하지 않았습니다.',
+          ),
           data,
         ),
         data,
@@ -306,8 +319,9 @@ describe('Gemini structured client and privacy', () => {
     );
   });
   it('checks contradictory later statements and reports safe model/rule only', async () => {
-    const text =
-      'AI 생성 신호가 의심됩니다. 이미지 변조 신호가 의심됩니다. AI 생성 신호는 없습니다.';
+    const text = withSummaryGuidance(
+      'AI 생성 신호가 의심됩니다. 이미지 변조 신호가 의심됩니다. AI 생성 신호는 없습니다.',
+    );
     jest.spyOn(client, 'request').mockResolvedValue(response(text));
     await expect(client.generate(input)).rejects.toMatchObject({
       code: 'SUMMARY_CONTRADICTION',
@@ -321,7 +335,11 @@ describe('Gemini structured client and privacy', () => {
   it('reports missing explanation without logging text', () => {
     expect(() =>
       validateSummary(
-        response('이미지를 확인하는 것이 좋습니다. 출처와 원본을 확인하세요.'),
+        response(
+          withSummaryGuidance(
+            '이미지를 확인하는 것이 좋습니다. 출처와 원본을 확인하세요.',
+          ),
+        ),
         input,
       ),
     ).toThrow(
@@ -338,7 +356,9 @@ describe('Gemini structured client and privacy', () => {
     expect(
       validateSummary(
         response(
-          'AI 생성 여부는 판단하기 어렵습니다. 이미지 변조 분석은 실패하여 판단할 수 없습니다.',
+          withSummaryGuidance(
+            'AI 생성 여부는 판단하기 어렵습니다. 이미지 변조 분석은 실패하여 판단할 수 없습니다.',
+          ),
           data,
         ),
         data,

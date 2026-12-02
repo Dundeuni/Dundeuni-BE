@@ -1,5 +1,5 @@
 import { AnalysisSummaryRepository } from '../src/domains/analysis/analysis-summary.repository';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
@@ -16,6 +16,17 @@ import { ImageModelsPublicResultDto } from '../src/domains/analysis/image-analys
 import { AnalysisUsageService } from '../src/domains/analysis/analysis-usage.service';
 
 const secret = 'test-access-secret';
+const owner = 'image-owner';
+function signAccessToken(exp = Math.floor(Date.now() / 1000) + 3600) {
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256' })).toString(
+    'base64url',
+  );
+  const claims = Buffer.from(JSON.stringify({ sub: owner, exp })).toString(
+    'base64url',
+  );
+  const unsigned = `${header}.${claims}`;
+  return `${unsigned}.${createHmac('sha256', secret).update(unsigned).digest('base64url')}`;
+}
 const png = () =>
   Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADElEQVQImWP4//8/AAX+Av5Y8msOAAAAAElFTkSuQmCC',
@@ -142,7 +153,10 @@ describe('IMAGE analysis API', () => {
   afterAll(async () => {
     await app.close();
   });
-  const post = () => request(app.getHttpServer()).post('/api/analysis');
+  const unauthenticatedPost = () =>
+    request(app.getHttpServer()).post('/api/analysis');
+  const post = () =>
+    unauthenticatedPost().auth(signAccessToken(), { type: 'bearer' });
   const upload = () =>
     post().field('type', 'IMAGE').attach('file', png(), 'sample.png');
 
@@ -265,17 +279,24 @@ describe('IMAGE analysis API', () => {
     await post().field('type', 'TEXT').field('text', 'example').expect(400);
     expect(provider.analyze).not.toHaveBeenCalled();
   });
-  it('uses the temporary user without an access token', async () => {
-    await upload().expect(202);
-    expect([...rows.values()][0].userId).toBe('development-user');
+  it('stores the JWT subject as the owner', async () => {
+    const created = await upload().expect(202);
+    expect(rows.get(created.body.result.analysisId)?.userId).toBe(owner);
   });
-  it('temporarily ignores invalid access tokens', async () => {
-    await post()
-      .set('Authorization', 'Bearer invalid')
+  it.each([
+    ['missing', undefined],
+    ['expired', signAccessToken(1)],
+    ['invalid', 'invalid'],
+  ])('rejects a %s JWT before creating an analysis', async (_, token) => {
+    const submission = unauthenticatedPost();
+    if (token) submission.auth(token, { type: 'bearer' });
+    const response = await submission
       .field('type', 'IMAGE')
       .attach('file', png(), 'sample.png')
-      .expect(202);
-    expect([...rows.values()][0].userId).toBe('development-user');
+      .expect(401);
+    expect(response.body.code).toBe('AUTH401');
+    expect(repository.create).not.toHaveBeenCalled();
+    expect(provider.analyze).not.toHaveBeenCalled();
   });
   it('creates a fresh analysis for each request without a key', async () => {
     const first = await upload().expect(202);
@@ -485,8 +506,7 @@ describe('IMAGE analysis API', () => {
     provider.analyze.mockImplementation((request, signal) =>
       new MockImageAnalysisProvider('BOTH_SUCCESS').analyze(request, signal),
     );
-    const response = await request(app.getHttpServer())
-      .post('/api/analysis')
+    const response = await post()
       .field('type', 'IMAGE')
       .attach('file', png(), 'image.png')
       .expect(202);
@@ -503,13 +523,13 @@ describe('IMAGE analysis API', () => {
       .get('/api/health')
       .expect(200, { status: 'ok' });
   });
-  it('documents unauthenticated multipart requests and all responses', () => {
+  it('documents authenticated multipart requests and all responses', () => {
     const doc = SwaggerModule.createDocument(
       app,
       new DocumentBuilder().addBearerAuth().build(),
     );
     const operation = doc.paths['/api/analysis'].post!;
-    expect(operation.security ?? []).toEqual([]);
+    expect(operation.security).toEqual([{ bearer: [] }]);
     expect(operation.requestBody).toMatchObject({
       content: {
         'multipart/form-data': { schema: { required: ['type', 'file'] } },
@@ -521,7 +541,16 @@ describe('IMAGE analysis API', () => {
       ]),
     );
     expect(Object.keys(operation.responses)).toEqual(
-      expect.arrayContaining(['202', '400', '413', '429', '415', '503', '500']),
+      expect.arrayContaining([
+        '202',
+        '400',
+        '401',
+        '413',
+        '429',
+        '415',
+        '503',
+        '500',
+      ]),
     );
   });
 });
