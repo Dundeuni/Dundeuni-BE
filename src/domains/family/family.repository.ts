@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { FamilyRole, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 
 @Injectable()
@@ -19,6 +19,7 @@ export class FamilyRepository {
           select: {
             id: true,
             name: true,
+            syncMode: true,
             _count: { select: { members: true } },
           },
         },
@@ -26,12 +27,36 @@ export class FamilyRepository {
     });
   }
 
-  members(userId: string) {
-    return this.prisma.familyMember.findMany({
-      where: { family: { members: { some: { userId } } } },
-      orderBy: { slot: 'asc' },
-      select: { userId: true, role: true, joinedAt: true },
-    });
+  members(userId: string, familyId?: string) {
+    return this.prisma.$queryRaw<
+      {
+        memberId: string;
+        role: FamilyRole;
+        joinedAt: Date;
+        recentAnalysisAt: Date | null;
+      }[]
+    >`
+      SELECT member."userId" AS "memberId", member.role, member."joinedAt",
+        recent."completedAt" AS "recentAnalysisAt"
+      FROM family_members AS viewer
+      JOIN family_groups AS family ON family.id = viewer."familyId"
+      JOIN family_members AS member ON member."familyId" = family.id
+      LEFT JOIN LATERAL (
+        SELECT analysis."completedAt"
+        FROM analysis_requests AS analysis
+        WHERE family."syncMode" = 'IMMEDIATE'
+          AND member."sharingEnabled"
+          AND analysis."userId" = member."userId"
+          AND analysis.status = 'COMPLETED'
+          AND analysis."completedAt" IS NOT NULL
+          AND analysis."expiresAt" > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+        ORDER BY analysis."completedAt" DESC
+        LIMIT 1
+      ) AS recent ON TRUE
+      WHERE viewer."userId" = ${userId}
+        ${familyId ? Prisma.sql`AND family.id = ${familyId}::uuid` : Prisma.empty}
+      ORDER BY member.slot
+    `;
   }
 
   async lockFamily(tx: Prisma.TransactionClient, familyId: string) {

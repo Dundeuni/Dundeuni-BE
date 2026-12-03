@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   HttpCode,
+  Patch,
   Post,
   Req,
   Res,
@@ -26,16 +27,21 @@ import {
 } from '../../common/auth/access-token.guard';
 import { ApiError, ApiErrorFilter } from '../../common/http/api-error';
 import {
+  FamilyDashboardDto,
   FamilyDto,
   FamilyMemberDto,
   InvitationCodeDto,
   IssuedInvitationDto,
   JoinedFamilyDto,
+  NotificationSettingsDto,
+  SharingSettingsDto,
+  SyncSettingsDto,
+  UpdateSharingSettingsDto,
   VerifiedInvitationDto,
 } from './family.dto';
 import { FamilyService } from './family.service';
 
-export function familyResult<T>(result: T, status = 200) {
+function familyResult<T>(result: T, status = 200) {
   return {
     isSuccess: true,
     code: `FAMILY${status}`,
@@ -44,7 +50,7 @@ export function familyResult<T>(result: T, status = 200) {
   };
 }
 
-export function FamilyResponse(
+function FamilyResponse(
   model: Type<unknown>,
   options: {
     status?: number;
@@ -112,9 +118,9 @@ export class FamilyController {
   @ApiOperation({
     summary: '가족 대시보드',
     description:
-      '현재 가족 및 정원 정보. 구독·갱신일·월 이용량 및 검사 상태는 후속 연동 범위입니다.',
+      '가족 및 정원 정보와 공유된 최신 검사 시각. 구독·이용량·위험 라벨은 후속 연동 범위입니다.',
   })
-  @FamilyResponse(FamilyDto)
+  @FamilyResponse(FamilyDashboardDto)
   @ApiResponse({ status: 403, description: '가족 소속 필요' })
   async dashboard(@Req() req: AuthenticatedRequest) {
     return familyResult(await this.service.getDashboard(req.user.id));
@@ -184,6 +190,90 @@ export class FamilyController {
     const data = this.unwrap(outcome, res);
     const { familyId, role, sharingEnabled } = data;
     return familyResult({ familyId, role, sharingEnabled }, 201);
+  }
+
+  @Get('sharing-settings')
+  @ApiOperation({ summary: '내 검사 정보 공유 설정 조회' })
+  @FamilyResponse(SharingSettingsDto)
+  @ApiResponse({ status: 403, description: '가족 소속 필요' })
+  async getSharing(@Req() req: AuthenticatedRequest) {
+    return familyResult(await this.service.getSharingSettings(req.user.id));
+  }
+
+  @Patch('sharing-settings')
+  @ApiOperation({ summary: '내 검사 정보 공유 설정 변경' })
+  @FamilyResponse(SharingSettingsDto)
+  @ApiResponse({ status: 400, description: '현재 공유 안내 동의 필요' })
+  @ApiResponse({ status: 403, description: '가족 소속 필요' })
+  @ApiResponse({ status: 503, description: '공유 안내 버전 미설정' })
+  async updateSharing(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: UpdateSharingSettingsDto,
+  ) {
+    return familyResult(
+      await this.service.updateSharingSettings(
+        req.user.id,
+        body.sharingEnabled,
+        body.consentVersion,
+      ),
+    );
+  }
+
+  @Get('sync-settings')
+  @ApiOperation({ summary: '가족 동기화 모드 조회' })
+  @FamilyResponse(SyncSettingsDto)
+  @ApiResponse({ status: 403, description: '가족 소속 필요' })
+  async getSyncSettings(@Req() req: AuthenticatedRequest) {
+    return familyResult(await this.service.getSyncSettings(req.user.id));
+  }
+
+  @Patch('sync-settings')
+  @ApiOperation({
+    summary: '가족 동기화 모드 저장',
+    description: '예약 실행은 후속 연동 범위입니다.',
+  })
+  @FamilyResponse(SyncSettingsDto)
+  @ApiResponse({ status: 403, description: '가족 관리자 권한 필요' })
+  async updateSyncSettings(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: SyncSettingsDto,
+  ) {
+    return familyResult(
+      await this.service.setSyncSettings(req.user.id, body.syncMode),
+    );
+  }
+
+  @Get('notification-settings')
+  @ApiOperation({ summary: '내 가족 알림 수신 설정 조회' })
+  @FamilyResponse(NotificationSettingsDto)
+  @ApiResponse({ status: 403, description: '가족 소속 필요' })
+  async getNotificationSettings(@Req() req: AuthenticatedRequest) {
+    return familyResult(await this.service.notificationSettings(req.user.id));
+  }
+
+  @Patch('notification-settings')
+  @ApiOperation({
+    summary: '내 가족 알림 수신 설정 변경',
+    description: '세 설정을 함께 저장합니다. 알림 발송은 후속 연동 범위입니다.',
+  })
+  @FamilyResponse(NotificationSettingsDto)
+  @ApiResponse({ status: 403, description: '가족 소속 필요' })
+  async updateNotificationSettings(
+    @Req() req: AuthenticatedRequest,
+    @Body()
+    {
+      dangerNotificationsEnabled,
+      cautionNotificationsEnabled,
+      sosNotificationsEnabled,
+    }: NotificationSettingsDto,
+  ) {
+    return familyResult(
+      await this.service.notificationSettings(req.user.id, {
+        dangerNotificationsEnabled,
+        cautionNotificationsEnabled,
+        sosNotificationsEnabled,
+      }),
+    );
   }
 
   private clientIp(req: AuthenticatedRequest) {

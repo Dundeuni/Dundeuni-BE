@@ -4,6 +4,7 @@ import {
   FamilyInvitation,
   FamilyInvitationAttempt,
   FamilyMember,
+  FamilySyncMode,
   Prisma,
 } from '@prisma/client';
 import { createHmac, randomInt } from 'node:crypto';
@@ -42,17 +43,15 @@ export class FamilyService {
   async getDashboard(userId: string) {
     const family = await this.getFamily(userId);
     if (!family) throw this.memberRequired();
-    return family;
+    const members = await this.repository.members(userId, family.familyId);
+    if (!members.length) throw this.memberRequired();
+    return { ...family, ...this.capacity(members.length), members };
   }
 
   async getMembers(userId: string) {
     const members = await this.repository.members(userId);
     if (!members.length) throw this.memberRequired();
-    return members.map(({ userId, role, joinedAt }) => ({
-      memberId: userId,
-      role,
-      joinedAt,
-    }));
+    return members;
   }
 
   capacity(memberCount: number) {
@@ -83,6 +82,101 @@ export class FamilyService {
         },
       });
     });
+  }
+
+  async getSharingSettings(userId: string) {
+    return this.repository.transaction(async (tx) => {
+      const member = await tx.familyMember.findUnique({
+        where: { userId },
+        select: { sharingEnabled: true, consentedAt: true },
+      });
+      if (!member) throw this.memberRequired();
+      return {
+        ...member,
+        requiredConsentVersion: this.consentVersion() ?? null,
+      };
+    });
+  }
+
+  async updateSharingSettings(
+    userId: string,
+    enabled: boolean,
+    acceptedVersion?: string,
+  ) {
+    if (!(await this.repository.membership(userId)))
+      throw this.memberRequired();
+    const currentVersion = this.consentVersion();
+    if (!enabled) {
+      const result = await this.setSharing(userId, false);
+      return { ...result, requiredConsentVersion: currentVersion ?? null };
+    }
+    if (!currentVersion)
+      throw new ApiError(
+        503,
+        'COMMON503',
+        '공유 동의 안내 버전이 준비되지 않았습니다.',
+      );
+    if (acceptedVersion !== currentVersion)
+      throw new ApiError(
+        400,
+        'COMMON400',
+        '현재 공유 안내에 대한 동의가 필요합니다.',
+      );
+    const result = await this.setSharing(userId, true, currentVersion);
+    return { ...result, requiredConsentVersion: currentVersion };
+  }
+
+  async getSyncSettings(userId: string) {
+    const membership = await this.repository.membership(userId);
+    if (!membership) throw this.memberRequired();
+    return { syncMode: membership.family.syncMode };
+  }
+
+  setSyncSettings(userId: string, syncMode: FamilySyncMode) {
+    return this.repository.transaction(async (tx) => {
+      const familyId = await this.lockAdminFamily(tx, userId);
+      return tx.familyGroup.update({
+        where: { id: familyId },
+        data: { syncMode },
+        select: { syncMode: true },
+      });
+    });
+  }
+
+  notificationSettings(
+    userId: string,
+    settings?: Pick<
+      FamilyMember,
+      | 'dangerNotificationsEnabled'
+      | 'cautionNotificationsEnabled'
+      | 'sosNotificationsEnabled'
+    >,
+  ) {
+    const select = {
+      dangerNotificationsEnabled: true,
+      cautionNotificationsEnabled: true,
+      sosNotificationsEnabled: true,
+    } as const;
+    return this.repository.transaction(async (tx) => {
+      if (settings) {
+        await this.repository.lockUser(tx, userId);
+        const result = await tx.familyMember.updateMany({
+          where: { userId },
+          data: settings,
+        });
+        if (!result.count) throw this.memberRequired();
+      }
+      const member = await tx.familyMember.findUnique({
+        where: { userId },
+        select,
+      });
+      if (!member) throw this.memberRequired();
+      return member;
+    });
+  }
+
+  private consentVersion() {
+    return this.config.get<string>('FAMILY_SHARING_CONSENT_VERSION')?.trim();
   }
 
   setSharing(userId: string, enabled: boolean, consentVersion?: string) {

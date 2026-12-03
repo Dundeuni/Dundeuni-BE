@@ -95,6 +95,14 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
           memberCount: 1,
           maxMembers: 4,
           remainingSlots: 3,
+          members: [
+            {
+              memberId: ownerId,
+              role: 'ADMIN',
+              joinedAt: expect.any(String),
+              recentAnalysisAt: null,
+            },
+          ],
         }),
       );
     await api()
@@ -103,7 +111,12 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
       .expect(200)
       .expect(({ body }) =>
         expect(body.result).toEqual([
-          { memberId: ownerId, role: 'ADMIN', joinedAt: expect.any(String) },
+          {
+            memberId: ownerId,
+            role: 'ADMIN',
+            joinedAt: expect.any(String),
+            recentAnalysisAt: null,
+          },
         ]),
       );
   });
@@ -213,20 +226,186 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
       .expect(429);
   });
 
+  it('records only the caller’s consent and keeps the first timestamp after disabling', async () => {
+    const ownerId = randomUUID();
+    await family.provisionForVerifiedPayment(ownerId, '공유 설정');
+    process.env.FAMILY_SHARING_CONSENT_VERSION = 'family-test-v1';
+    const auth = sign(ownerId);
+    const path = '/api/family/sharing-settings';
+    const update = (body: object) =>
+      api().patch(path).set('Authorization', auth).send(body);
+    try {
+      await api()
+        .get(path)
+        .set('Authorization', auth)
+        .expect(200)
+        .expect(({ body }) =>
+          expect(body.result).toEqual({
+            sharingEnabled: false,
+            consentedAt: null,
+            requiredConsentVersion: 'family-test-v1',
+          }),
+        );
+      await update({ sharingEnabled: true, consentVersion: 'old' }).expect(400);
+      const enabled = await update({
+        sharingEnabled: true,
+        consentVersion: 'family-test-v1',
+      }).expect(200);
+      expect(enabled.body.result.consentedAt).toEqual(expect.any(String));
+      await update({ sharingEnabled: false })
+        .expect(200)
+        .expect(({ body }) =>
+          expect(body.result).toMatchObject({
+            sharingEnabled: false,
+            consentedAt: enabled.body.result.consentedAt,
+          }),
+        );
+    } finally {
+      delete process.env.FAMILY_SHARING_CONSENT_VERSION;
+    }
+  });
+
+  it('returns only the latest unexpired shared completion time and hides it immediately on opt-out', async () => {
+    const ownerId = randomUUID();
+    const memberId = randomUUID();
+    await family.provisionForVerifiedPayment(ownerId, '검사 상태');
+    const invitation = await family.issueInvitation(ownerId);
+    await family.acceptInvitation(
+      memberId,
+      'analysis-test-ip',
+      invitation.code,
+    );
+    const completedAt = new Date(Date.now() - 30_000);
+    await prisma.analysis.createMany({
+      data: [
+        {
+          userId: memberId,
+          type: 'IMAGE',
+          status: 'COMPLETED',
+          requestHash: 'private',
+          summary: 'private',
+          aiRiskLevel: 'CAUTION',
+          completedAt,
+          expiresAt: new Date(Date.now() + 60_000),
+        },
+        {
+          userId: memberId,
+          type: 'IMAGE',
+          status: 'COMPLETED',
+          requestHash: 'expired',
+          completedAt: new Date(),
+          expiresAt: new Date(0),
+        },
+      ],
+    });
+    const list = () =>
+      api().get('/api/family/members').set('Authorization', sign(ownerId));
+    await list()
+      .expect(200)
+      .expect(({ body }) => expect(body.result[1].recentAnalysisAt).toBeNull());
+    await family.setSharing(memberId, true, 'test-v1');
+    await list()
+      .expect(200)
+      .expect(({ body }) =>
+        expect(body.result[1]).toEqual({
+          memberId,
+          role: 'MEMBER',
+          joinedAt: expect.any(String),
+          recentAnalysisAt: completedAt.toISOString(),
+        }),
+      );
+    await family.setSharing(memberId, false);
+    await list()
+      .expect(200)
+      .expect(({ body }) => expect(body.result[1].recentAnalysisAt).toBeNull());
+  });
+
+  it('persists group sync modes for admins and personal alert preferences for each member', async () => {
+    const ownerId = randomUUID();
+    const memberId = randomUUID();
+    await family.provisionForVerifiedPayment(ownerId, '알림 설정');
+    const invitation = await family.issueInvitation(ownerId);
+    const joined = await family.acceptInvitation(
+      memberId,
+      'settings-test-ip',
+      invitation.code,
+    );
+    expect(joined).toHaveProperty('data');
+
+    const admin = sign(ownerId);
+    const member = sign(memberId);
+    const sync = '/api/family/sync-settings';
+    await api()
+      .patch(sync)
+      .set('Authorization', member)
+      .send({ syncMode: 'DAILY' })
+      .expect(403);
+    await api()
+      .patch(sync)
+      .set('Authorization', admin)
+      .send({ syncMode: 'WEEKLY' })
+      .expect(400);
+    for (const syncMode of ['HOURLY', 'DAILY', 'IMMEDIATE']) {
+      await api()
+        .patch(sync)
+        .set('Authorization', admin)
+        .send({ syncMode })
+        .expect(200);
+      await api()
+        .get(sync)
+        .set('Authorization', member)
+        .expect(200)
+        .expect(({ body }) => expect(body.result).toEqual({ syncMode }));
+    }
+
+    const path = '/api/family/notification-settings';
+    const preferences = {
+      dangerNotificationsEnabled: true,
+      cautionNotificationsEnabled: false,
+      sosNotificationsEnabled: true,
+    };
+    await api()
+      .patch(path)
+      .set('Authorization', member)
+      .send({ ...preferences, userId: ownerId })
+      .expect(200)
+      .expect(({ body }) => expect(body.result).toEqual(preferences));
+    await api()
+      .get(path)
+      .set('Authorization', member)
+      .expect(200)
+      .expect(({ body }) => expect(body.result).toEqual(preferences));
+    await api()
+      .get(path)
+      .set('Authorization', admin)
+      .expect(200)
+      .expect(({ body }) =>
+        expect(body.result).toEqual({
+          dangerNotificationsEnabled: false,
+          cautionNotificationsEnabled: false,
+          sosNotificationsEnabled: false,
+        }),
+      );
+  });
+
   it('publishes request, result and bearer-auth schemas in Swagger', () => {
     const doc = SwaggerModule.createDocument(
       app,
       new DocumentBuilder().addBearerAuth().build(),
     );
-    const familyPaths = Object.keys(doc.paths).filter((path) =>
-      path.startsWith('/api/family'),
+    const familyPaths = Object.keys(doc.paths).filter(
+      (path) => path === '/api/family' || path.startsWith('/api/family/'),
     );
-    expect(familyPaths).toHaveLength(6);
+    expect(familyPaths).toHaveLength(9);
     for (const path of familyPaths) {
       const operations = doc.paths[path];
-      expect((operations.get ?? operations.post)?.security).toEqual([
-        { bearer: [] },
-      ]);
+      for (const operation of [
+        operations.get,
+        operations.post,
+        operations.patch,
+      ]) {
+        if (operation) expect(operation.security).toEqual([{ bearer: [] }]);
+      }
     }
     expect(doc.components?.schemas?.InvitationCodeDto).toMatchObject({
       required: ['code'],
