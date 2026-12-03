@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import {
   FamilyInvitation,
   FamilyInvitationAttempt,
+  FamilyMember,
   Prisma,
 } from '@prisma/client';
 import { createHmac, randomInt } from 'node:crypto';
@@ -25,6 +26,42 @@ export class FamilyService {
     private readonly repository: FamilyRepository,
     private readonly config: ConfigService,
   ) {}
+
+  async getFamily(userId: string) {
+    const membership = await this.repository.membership(userId);
+    if (!membership) return null;
+    const { family, role } = membership;
+    return {
+      familyId: family.id,
+      familyName: family.name,
+      role,
+      ...this.capacity(family._count.members),
+    };
+  }
+
+  async getDashboard(userId: string) {
+    const family = await this.getFamily(userId);
+    if (!family) throw this.memberRequired();
+    return family;
+  }
+
+  async getMembers(userId: string) {
+    const members = await this.repository.members(userId);
+    if (!members.length) throw this.memberRequired();
+    return members.map(({ userId, role, joinedAt }) => ({
+      memberId: userId,
+      role,
+      joinedAt,
+    }));
+  }
+
+  capacity(memberCount: number) {
+    return {
+      memberCount,
+      maxMembers: FAMILY_CAPACITY,
+      remainingSlots: Math.max(0, FAMILY_CAPACITY - memberCount),
+    };
+  }
 
   // Called by the server after payment verification using trusted purchase data.
   provisionForVerifiedPayment(ownerId: string, familyName: string) {
@@ -52,8 +89,7 @@ export class FamilyService {
     return this.repository.transaction(async (tx) => {
       await this.repository.lockUser(tx, userId);
       const member = await tx.familyMember.findUnique({ where: { userId } });
-      if (!member)
-        throw new ApiError(403, 'COMMON403', '가족 구성원 권한이 필요합니다.');
+      if (!member) throw this.memberRequired();
       if (enabled && !member.sharingEnabled && !consentVersion?.trim())
         throw new ApiError(
           400,
@@ -148,38 +184,43 @@ export class FamilyService {
   }
 
   acceptInvitation(userId: string, ip: string, code: string) {
-    return this.checkInvitation(userId, ip, code, async (tx, invitation) => {
-      await this.repository.lockUser(tx, userId);
-      await this.repository.lockFamily(tx, invitation.familyId);
+    return this.checkInvitation<FamilyMember>(
+      userId,
+      ip,
+      code,
+      async (tx, invitation) => {
+        await this.repository.lockUser(tx, userId);
+        await this.repository.lockFamily(tx, invitation.familyId);
 
-      const now = new Date();
-      const active = await tx.familyInvitation.findUnique({
-        where: { id: invitation.id },
-      });
-      if (!active?.activeGroup || active.expiresAt <= now)
-        return { error: 'invalid' };
+        const now = new Date();
+        const active = await tx.familyInvitation.findUnique({
+          where: { id: invitation.id },
+        });
+        if (!active?.activeGroup || active.expiresAt <= now)
+          return { error: 'invalid' };
 
-      if (await tx.familyMember.findUnique({ where: { userId } }))
-        return { error: 'alreadyJoined' };
+        if (await tx.familyMember.findUnique({ where: { userId } }))
+          return { error: 'alreadyJoined' };
 
-      const members = await tx.familyMember.findMany({
-        where: { familyId: invitation.familyId },
-        select: { slot: true },
-      });
-      const slot = [2, 3, 4].find((available) =>
-        members.every((member) => member.slot !== available),
-      );
-      if (slot === undefined) return { error: 'full' };
+        const members = await tx.familyMember.findMany({
+          where: { familyId: invitation.familyId },
+          select: { slot: true },
+        });
+        const slot = [2, 3, 4].find((available) =>
+          members.every((member) => member.slot !== available),
+        );
+        if (slot === undefined) return { error: 'full' };
 
-      await tx.familyInvitation.update({
-        where: { id: invitation.id },
-        data: { activeGroup: null, usedAt: now },
-      });
-      const member = await tx.familyMember.create({
-        data: { userId, familyId: invitation.familyId, role: 'MEMBER', slot },
-      });
-      return { data: member };
-    });
+        await tx.familyInvitation.update({
+          where: { id: invitation.id },
+          data: { activeGroup: null, usedAt: now },
+        });
+        const member = await tx.familyMember.create({
+          data: { userId, familyId: invitation.familyId, role: 'MEMBER', slot },
+        });
+        return { data: member };
+      },
+    );
   }
 
   private async checkInvitation<T>(
@@ -301,6 +342,10 @@ export class FamilyService {
       'COMMON409',
       '이미 가족 그룹에 소속되어 있습니다.',
     );
+  }
+
+  private memberRequired() {
+    return new ApiError(403, 'COMMON403', '가족 구성원 권한이 필요합니다.');
   }
 
   private adminRequired() {

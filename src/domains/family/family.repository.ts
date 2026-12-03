@@ -10,6 +10,30 @@ export class FamilyRepository {
     return this.prisma.$transaction(work);
   }
 
+  membership(userId: string) {
+    return this.prisma.familyMember.findUnique({
+      where: { userId },
+      select: {
+        role: true,
+        family: {
+          select: {
+            id: true,
+            name: true,
+            _count: { select: { members: true } },
+          },
+        },
+      },
+    });
+  }
+
+  members(userId: string) {
+    return this.prisma.familyMember.findMany({
+      where: { family: { members: { some: { userId } } } },
+      orderBy: { slot: 'asc' },
+      select: { userId: true, role: true, joinedAt: true },
+    });
+  }
+
   async lockFamily(tx: Prisma.TransactionClient, familyId: string) {
     await tx.$queryRaw`
       SELECT id FROM family_groups WHERE id = ${familyId}::uuid FOR UPDATE
