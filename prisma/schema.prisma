@@ -94,3 +94,67 @@ model AnalysisModelResult {
   @@unique([analysisId, kind])
   @@map("analysis_model_results")
 }
+
+enum FamilyRole {
+  ADMIN
+  MEMBER
+}
+
+enum FamilySyncMode {
+  IMMEDIATE
+  HOURLY
+  DAILY
+}
+
+model FamilyGroup {
+  id          String             @id @default(uuid()) @db.Uuid
+  name        String
+  ownerId     String             @unique
+  createdAt   DateTime           @default(now())
+  syncMode    FamilySyncMode     @default(IMMEDIATE)
+  members     FamilyMember[]
+  invitations FamilyInvitation[]
+
+  @@map("family_groups")
+}
+
+model FamilyMember {
+  userId         String      @id
+  familyId       String      @db.Uuid
+  family         FamilyGroup @relation(fields: [familyId], references: [id], onDelete: Cascade)
+  role           FamilyRole
+  slot           Int
+  joinedAt       DateTime    @default(now())
+  sharingEnabled Boolean     @default(false)
+  consentedAt    DateTime?
+  consentVersion String?
+
+  @@unique([familyId, slot])
+  @@map("family_members")
+}
+
+model FamilyInvitation {
+  id          String      @id @default(uuid()) @db.Uuid
+  familyId    String      @db.Uuid
+  family      FamilyGroup @relation(fields: [familyId], references: [id], onDelete: Cascade)
+  activeCode  String?     @unique
+  activeGroup String?     @unique @db.Uuid
+  expiresAt   DateTime
+  usedAt      DateTime?
+  revokedAt   DateTime?
+
+  @@index([familyId])
+  @@index([expiresAt])
+  @@map("family_invitations")
+}
+
+model FamilyInvitationAttempt {
+  key          String    @id
+  windowEndsAt DateTime
+  failures     Int       @default(0)
+  requests     Int       @default(0)
+  blockedUntil DateTime?
+
+  @@index([windowEndsAt])
+  @@map("family_invitation_attempts")
+}
