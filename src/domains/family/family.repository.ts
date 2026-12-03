@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { FamilyRole, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { familySyncCutoffs } from './family-sync';
 
 @Injectable()
 export class FamilyRepository {
@@ -27,30 +28,63 @@ export class FamilyRepository {
     });
   }
 
-  members(userId: string, familyId?: string) {
+  safeCode(userId: string) {
+    return this.prisma.familyMember.findUnique({
+      where: { userId },
+      select: {
+        family: {
+          select: {
+            syncMode: true,
+            safeCode: {
+              select: { questionId: true, questionText: true, updatedAt: true },
+            },
+          },
+        },
+      },
+    });
+  }
+
+  members(
+    userId: string,
+    { hourly, daily, dailyStart }: ReturnType<typeof familySyncCutoffs>,
+    familyId?: string,
+  ) {
     return this.prisma.$queryRaw<
       {
         memberId: string;
         role: FamilyRole;
         joinedAt: Date;
         recentAnalysisAt: Date | null;
+        recentRiskLevel: 'SAFE' | 'CAUTION' | 'DANGER' | null;
+        protectionStatus: 'PROTECTED' | 'CAUTION' | 'DANGER' | null;
       }[]
     >`
       SELECT member."userId" AS "memberId", member.role, member."joinedAt",
-        recent."completedAt" AS "recentAnalysisAt"
+        recent."completedAt" AS "recentAnalysisAt",
+        recent.risk AS "recentRiskLevel",
+        CASE recent.risk WHEN 'SAFE' THEN 'PROTECTED' ELSE recent.risk END AS "protectionStatus"
       FROM family_members AS viewer
       JOIN family_groups AS family ON family.id = viewer."familyId"
       JOIN family_members AS member ON member."familyId" = family.id
       LEFT JOIN LATERAL (
-        SELECT analysis."completedAt"
+        SELECT analysis."completedAt",
+          CASE WHEN analysis."aiRiskLevel" IN ('SAFE', 'CAUTION', 'DANGER')
+            THEN analysis."aiRiskLevel" END AS risk
         FROM analysis_requests AS analysis
-        WHERE family."syncMode" = 'IMMEDIATE'
-          AND member."sharingEnabled"
+        WHERE member."sharingEnabled"
+          AND (
+            family."syncMode" = 'IMMEDIATE'
+            OR (family."syncMode" = 'HOURLY'
+              AND analysis."completedAt" <= ${hourly}::timestamptz AT TIME ZONE 'UTC')
+            OR (family."syncMode" = 'DAILY'
+              AND analysis."completedAt" <= ${daily}::timestamptz AT TIME ZONE 'UTC'
+              AND analysis."completedAt" > ${dailyStart}::timestamptz AT TIME ZONE 'UTC')
+          )
           AND analysis."userId" = member."userId"
           AND analysis.status = 'COMPLETED'
           AND analysis."completedAt" IS NOT NULL
           AND analysis."expiresAt" > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
-        ORDER BY analysis."completedAt" DESC
+        ORDER BY analysis."completedAt" DESC, analysis.id DESC
         LIMIT 1
       ) AS recent ON TRUE
       WHERE viewer."userId" = ${userId}

@@ -4,6 +4,10 @@ import { Test } from '@nestjs/testing';
 import { createHmac, randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
+import { FamilyReauthentication } from '../src/domains/family/family-reauthentication';
+import { FamilyRepository } from '../src/domains/family/family.repository';
+import { ConfigService } from '@nestjs/config';
+import { familySyncCutoffs } from '../src/domains/family/family-sync';
 import { FamilyService } from '../src/domains/family/family.service';
 import { PrismaService } from '../src/prisma/prisma.service';
 
@@ -101,6 +105,8 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
               role: 'ADMIN',
               joinedAt: expect.any(String),
               recentAnalysisAt: null,
+              recentRiskLevel: null,
+              protectionStatus: null,
             },
           ],
         }),
@@ -116,6 +122,8 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
             role: 'ADMIN',
             joinedAt: expect.any(String),
             recentAnalysisAt: null,
+            recentRiskLevel: null,
+            protectionStatus: null,
           },
         ]),
       );
@@ -312,6 +320,8 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
           role: 'MEMBER',
           joinedAt: expect.any(String),
           recentAnalysisAt: completedAt.toISOString(),
+          recentRiskLevel: 'CAUTION',
+          protectionStatus: 'CAUTION',
         }),
       );
     await family.setSharing(memberId, false);
@@ -388,6 +398,188 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
       );
   });
 
+  it('reads safe-code status as a member and fails closed without a reauthentication provider', async () => {
+    const ownerId = randomUUID();
+    const memberId = randomUUID();
+    const group = await family.provisionForVerifiedPayment(ownerId, '암구호');
+    const invitation = await family.issueInvitation(ownerId);
+    await family.acceptInvitation(
+      memberId,
+      'safe-code-test-ip',
+      invitation.code,
+    );
+    const path = '/api/family/safe-code';
+    const data = {
+      questionId: 'q1',
+      questionText: '가족이 정한 질문',
+      answer: 'secret',
+    };
+    await api().get(path).expect(401);
+    await api().get(path).set('Authorization', sign(randomUUID())).expect(403);
+    await api()
+      .get(path)
+      .set('Authorization', sign(memberId))
+      .expect(200)
+      .expect(({ body }) =>
+        expect(body.result).toEqual({
+          configured: false,
+          questionId: null,
+          questionText: null,
+          updatedAt: null,
+          syncMode: 'IMMEDIATE',
+        }),
+      );
+    await api()
+      .patch(path)
+      .set('Authorization', sign(memberId))
+      .send(data)
+      .expect(403);
+    await api()
+      .patch(path)
+      .set('Authorization', sign(ownerId))
+      .send(data)
+      .expect(503);
+    expect(
+      await prisma.familySafeCode.count({ where: { familyId: group.id } }),
+    ).toBe(0);
+
+    const reauthentication: FamilyReauthentication = {
+      verifySafeCodeWrite: jest
+        .fn()
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true)
+        .mockResolvedValueOnce(true),
+    };
+    const connected = new FamilyService(
+      new FamilyRepository(prisma),
+      app.get(ConfigService),
+      reauthentication,
+    );
+    await expect(
+      connected.updateSafeCode(ownerId, data, {}),
+    ).rejects.toMatchObject({ status: 403 });
+    await connected.updateSafeCode(ownerId, data, {});
+    const record = await prisma.familySafeCode.findUniqueOrThrow({
+      where: { familyId: group.id },
+    });
+    expect(record.answerHash).toMatch(/^scrypt-v1:[a-f0-9]{32}:[a-f0-9]{128}$/);
+    expect(record.answerHash).not.toContain(data.answer);
+    const replacement = { ...data, questionId: 'q2', questionText: '새 질문' };
+    await connected.updateSafeCode(ownerId, replacement, {});
+    const updated = await prisma.familySafeCode.findUniqueOrThrow({
+      where: { familyId: group.id },
+    });
+    expect(updated.answerHash).not.toBe(record.answerHash);
+    await api()
+      .get(path)
+      .set('Authorization', sign(memberId))
+      .expect(200)
+      .expect(({ body }) =>
+        expect(body.result).toEqual({
+          configured: true,
+          questionId: 'q2',
+          questionText: '새 질문',
+          updatedAt: expect.any(String),
+          syncMode: 'IMMEDIATE',
+        }),
+      );
+  });
+
+  it('applies hourly and KST daily visibility cutoffs and masks unrecognized provider values', async () => {
+    const ownerId = randomUUID();
+    await family.provisionForVerifiedPayment(ownerId, '예약 공개');
+    await family.setSharing(ownerId, true, 'test-v1');
+    process.env.FAMILY_DAILY_SYNC_HOUR_KST = '20';
+    try {
+      const expiry = new Date(Date.now() + 86_400_000);
+      const { hourly, daily } = familySyncCutoffs(new Date(), '20');
+      if (!daily) throw new Error('Expected daily cutoff');
+      const lastDaily = new Date(daily.getTime() - 1000);
+      const lastHourly = new Date(hourly.getTime() - 500);
+      const current = new Date(hourly.getTime() + 1);
+      await prisma.analysis.createMany({
+        data: [
+          {
+            userId: ownerId,
+            type: 'IMAGE',
+            status: 'COMPLETED',
+            requestHash: 'test',
+            aiRiskLevel: 'SAFE',
+            expiresAt: expiry,
+            completedAt: lastDaily,
+          },
+          {
+            userId: ownerId,
+            type: 'IMAGE',
+            status: 'COMPLETED',
+            requestHash: 'test',
+            aiRiskLevel: 'DANGER',
+            expiresAt: expiry,
+            completedAt: lastHourly,
+          },
+          {
+            userId: ownerId,
+            type: 'IMAGE',
+            status: 'COMPLETED',
+            requestHash: 'test',
+            aiRiskLevel: 'raw provider payload',
+            expiresAt: expiry,
+            completedAt: current,
+          },
+        ],
+      });
+      const list = () =>
+        api().get('/api/family/members').set('Authorization', sign(ownerId));
+      await list()
+        .expect(200)
+        .expect(({ body }) =>
+          expect(body.result[0]).toMatchObject({
+            recentAnalysisAt: current.toISOString(),
+            recentRiskLevel: null,
+            protectionStatus: null,
+          }),
+        );
+      await family.setSyncSettings(ownerId, 'HOURLY');
+      await list()
+        .expect(200)
+        .expect(({ body }) =>
+          expect(body.result[0]).toMatchObject({
+            recentAnalysisAt: lastHourly.toISOString(),
+            recentRiskLevel: 'DANGER',
+            protectionStatus: 'DANGER',
+          }),
+        );
+      await family.setSyncSettings(ownerId, 'DAILY');
+      const expected =
+        lastHourly <= daily
+          ? {
+              recentAnalysisAt: lastHourly.toISOString(),
+              recentRiskLevel: 'DANGER',
+              protectionStatus: 'DANGER',
+            }
+          : {
+              recentAnalysisAt: lastDaily.toISOString(),
+              recentRiskLevel: 'SAFE',
+              protectionStatus: 'PROTECTED',
+            };
+      await list()
+        .expect(200)
+        .expect(({ body }) => expect(body.result[0]).toMatchObject(expected));
+      await family.setSharing(ownerId, false);
+      await list()
+        .expect(200)
+        .expect(({ body }) =>
+          expect(body.result[0]).toMatchObject({
+            recentAnalysisAt: null,
+            recentRiskLevel: null,
+            protectionStatus: null,
+          }),
+        );
+    } finally {
+      delete process.env.FAMILY_DAILY_SYNC_HOUR_KST;
+    }
+  });
+
   it('publishes request, result and bearer-auth schemas in Swagger', () => {
     const doc = SwaggerModule.createDocument(
       app,
@@ -396,7 +588,7 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
     const familyPaths = Object.keys(doc.paths).filter(
       (path) => path === '/api/family' || path.startsWith('/api/family/'),
     );
-    expect(familyPaths).toHaveLength(9);
+    expect(familyPaths).toHaveLength(10);
     for (const path of familyPaths) {
       const operations = doc.paths[path];
       for (const operation of [
@@ -407,6 +599,22 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
         if (operation) expect(operation.security).toEqual([{ bearer: [] }]);
       }
     }
+    expect(doc.components?.schemas?.UpdateSafeCodeDto).toMatchObject({
+      required: ['questionId', 'questionText', 'answer'],
+      properties: { answer: { writeOnly: true } },
+    });
+    expect(doc.components?.schemas?.SafeCodeDto).not.toHaveProperty(
+      'properties.answer',
+    );
+    expect(
+      doc.paths['/api/family/safe-code'].patch?.responses['503'],
+    ).toMatchObject({
+      content: {
+        'application/json': {
+          schema: { required: ['isSuccess', 'code', 'message', 'result'] },
+        },
+      },
+    });
     expect(doc.components?.schemas?.InvitationCodeDto).toMatchObject({
       required: ['code'],
       properties: { code: { pattern: '^DN-[0-9]{4}-FAM$' } },

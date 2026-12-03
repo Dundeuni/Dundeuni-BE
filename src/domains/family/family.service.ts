@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   FamilyInvitation,
@@ -7,9 +7,12 @@ import {
   FamilySyncMode,
   Prisma,
 } from '@prisma/client';
-import { createHmac, randomInt } from 'node:crypto';
+import { createHmac, randomBytes, randomInt, scrypt } from 'node:crypto';
+import type { IncomingHttpHeaders } from 'node:http';
 import { ApiError } from '../../common/http/api-error';
+import { FamilyReauthentication } from './family-reauthentication';
 import { FamilyRepository } from './family.repository';
+import { familySyncCutoffs } from './family-sync';
 
 const INVITATION_TTL = 24 * 60 * 60 * 1000;
 const ATTEMPT_WINDOW = 10 * 60 * 1000;
@@ -26,6 +29,7 @@ export class FamilyService {
   constructor(
     private readonly repository: FamilyRepository,
     private readonly config: ConfigService,
+    @Optional() private readonly reauthentication?: FamilyReauthentication,
   ) {}
 
   async getFamily(userId: string) {
@@ -43,15 +47,26 @@ export class FamilyService {
   async getDashboard(userId: string) {
     const family = await this.getFamily(userId);
     if (!family) throw this.memberRequired();
-    const members = await this.repository.members(userId, family.familyId);
+    const members = await this.repository.members(
+      userId,
+      this.syncCutoffs(),
+      family.familyId,
+    );
     if (!members.length) throw this.memberRequired();
     return { ...family, ...this.capacity(members.length), members };
   }
 
   async getMembers(userId: string) {
-    const members = await this.repository.members(userId);
+    const members = await this.repository.members(userId, this.syncCutoffs());
     if (!members.length) throw this.memberRequired();
     return members;
+  }
+
+  private syncCutoffs() {
+    return familySyncCutoffs(
+      new Date(),
+      this.config.get<string>('FAMILY_DAILY_SYNC_HOUR_KST'),
+    );
   }
 
   capacity(memberCount: number) {
@@ -124,6 +139,84 @@ export class FamilyService {
       );
     const result = await this.setSharing(userId, true, currentVersion);
     return { ...result, requiredConsentVersion: currentVersion };
+  }
+
+  async getSafeCode(userId: string) {
+    const member = await this.repository.safeCode(userId);
+    if (!member) throw this.memberRequired();
+    return this.safeCodeStatus(member.family.safeCode, member.family.syncMode);
+  }
+
+  async updateSafeCode(
+    userId: string,
+    {
+      questionId,
+      questionText,
+      answer,
+    }: { questionId: string; questionText: string; answer: string },
+    headers: Readonly<IncomingHttpHeaders>,
+  ) {
+    const member = await this.repository.membership(userId);
+    if (member?.role !== 'ADMIN') throw this.adminRequired();
+    if (!this.reauthentication)
+      throw new ApiError(
+        503,
+        'COMMON503',
+        '암구호 변경에 필요한 재인증이 준비되지 않았습니다.',
+      );
+    if (
+      !(await this.reauthentication.verifySafeCodeWrite(
+        userId,
+        member.family.id,
+        headers,
+      ))
+    )
+      throw new ApiError(
+        403,
+        'COMMON403',
+        '암구호 변경에 필요한 재인증이 확인되지 않았습니다.',
+      );
+
+    const salt = randomBytes(16);
+    const hash = await new Promise<Buffer>((resolve, reject) => {
+      scrypt(answer, salt, 64, (error, key) =>
+        error ? reject(error) : resolve(key),
+      );
+    });
+    const answerHash = `scrypt-v1:${salt.toString('hex')}:${hash.toString('hex')}`;
+
+    return this.repository.transaction(async (tx) => {
+      const familyId = await this.lockAdminFamily(tx, userId);
+      if (familyId !== member.family.id) throw this.adminRequired();
+      const safeCode = await tx.familySafeCode.upsert({
+        where: { familyId },
+        create: { familyId, questionId, questionText, answerHash },
+        update: { questionId, questionText, answerHash },
+        select: { questionId: true, questionText: true, updatedAt: true },
+      });
+      const family = await tx.familyGroup.findUniqueOrThrow({
+        where: { id: familyId },
+        select: { syncMode: true },
+      });
+      return this.safeCodeStatus(safeCode, family.syncMode);
+    });
+  }
+
+  private safeCodeStatus(
+    safeCode: {
+      questionId: string;
+      questionText: string;
+      updatedAt: Date;
+    } | null,
+    syncMode: FamilySyncMode,
+  ) {
+    return {
+      configured: safeCode !== null,
+      questionId: safeCode?.questionId ?? null,
+      questionText: safeCode?.questionText ?? null,
+      updatedAt: safeCode?.updatedAt ?? null,
+      syncMode,
+    };
   }
 
   async getSyncSettings(userId: string) {

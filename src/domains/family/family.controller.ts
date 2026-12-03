@@ -17,6 +17,7 @@ import {
   ApiExtraModels,
   ApiOperation,
   ApiResponse,
+  ApiResponseOptions,
   ApiTags,
   getSchemaPath,
 } from '@nestjs/swagger';
@@ -35,6 +36,8 @@ import {
   JoinedFamilyDto,
   NotificationSettingsDto,
   SharingSettingsDto,
+  SafeCodeDto,
+  UpdateSafeCodeDto,
   SyncSettingsDto,
   UpdateSharingSettingsDto,
   VerifiedInvitationDto,
@@ -83,21 +86,43 @@ function FamilyResponse(
   );
 }
 
+function FamilyErrorResponse(options: ApiResponseOptions) {
+  return ApiResponse({
+    ...options,
+    schema: {
+      type: 'object',
+      required: ['isSuccess', 'code', 'message', 'result'],
+      properties: {
+        isSuccess: { type: 'boolean', example: false },
+        code: { type: 'string' },
+        message: { type: 'string' },
+        result: { type: 'object', nullable: true, example: null },
+      },
+    },
+  });
+}
+
 function InvitationResponses() {
   return applyDecorators(
-    ApiResponse({ status: 400, description: '유효하지 않은 초대 코드' }),
-    ApiResponse({
+    FamilyErrorResponse({
+      status: 400,
+      description: '유효하지 않은 초대 코드',
+    }),
+    FamilyErrorResponse({
       status: 429,
       description: '계정 또는 IP 요청 한도 초과',
       headers: { 'Retry-After': { schema: { type: 'integer', example: 600 } } },
     }),
-    ApiResponse({ status: 503, description: '초대 코드 설정이 준비되지 않음' }),
+    FamilyErrorResponse({
+      status: 503,
+      description: '초대 코드 설정이 준비되지 않음',
+    }),
   );
 }
 
 @ApiTags('Family')
 @ApiBearerAuth()
-@ApiResponse({ status: 401, description: '유효한 Access Token 필요' })
+@FamilyErrorResponse({ status: 401, description: '유효한 Access Token 필요' })
 @Controller('family')
 @UseGuards(AccessTokenGuard)
 @UseFilters(ApiErrorFilter)
@@ -118,10 +143,10 @@ export class FamilyController {
   @ApiOperation({
     summary: '가족 대시보드',
     description:
-      '가족 및 정원 정보와 공유된 최신 검사 시각. 구독·이용량·위험 라벨은 후속 연동 범위입니다.',
+      '가족 및 정원 정보와 공유된 최신 검사 시각. 구독·이용량은 후속 연동 범위입니다.',
   })
   @FamilyResponse(FamilyDashboardDto)
-  @ApiResponse({ status: 403, description: '가족 소속 필요' })
+  @FamilyErrorResponse({ status: 403, description: '가족 소속 필요' })
   async dashboard(@Req() req: AuthenticatedRequest) {
     return familyResult(await this.service.getDashboard(req.user.id));
   }
@@ -129,7 +154,7 @@ export class FamilyController {
   @Get('members')
   @ApiOperation({ summary: '내 가족 구성원 조회' })
   @FamilyResponse(FamilyMemberDto, { array: true })
-  @ApiResponse({ status: 403, description: '가족 소속 필요' })
+  @FamilyErrorResponse({ status: 403, description: '가족 소속 필요' })
   async members(@Req() req: AuthenticatedRequest) {
     return familyResult(await this.service.getMembers(req.user.id));
   }
@@ -137,8 +162,8 @@ export class FamilyController {
   @Post('invitations')
   @ApiOperation({ summary: '관리자 초대 코드 발급·재발급' })
   @FamilyResponse(IssuedInvitationDto, { status: 201 })
-  @ApiResponse({ status: 403, description: '가족 관리자 권한 필요' })
-  @ApiResponse({ status: 503, description: '초대 코드 발급 불가' })
+  @FamilyErrorResponse({ status: 403, description: '가족 관리자 권한 필요' })
+  @FamilyErrorResponse({ status: 503, description: '초대 코드 발급 불가' })
   async issue(@Req() req: AuthenticatedRequest) {
     return familyResult(await this.service.issueInvitation(req.user.id), 201);
   }
@@ -176,7 +201,10 @@ export class FamilyController {
   })
   @FamilyResponse(JoinedFamilyDto, { status: 201 })
   @InvitationResponses()
-  @ApiResponse({ status: 409, description: '이미 가입했거나 가족 정원 초과' })
+  @FamilyErrorResponse({
+    status: 409,
+    description: '이미 가입했거나 가족 정원 초과',
+  })
   async accept(
     @Req() req: AuthenticatedRequest,
     @Body() body: InvitationCodeDto,
@@ -195,7 +223,7 @@ export class FamilyController {
   @Get('sharing-settings')
   @ApiOperation({ summary: '내 검사 정보 공유 설정 조회' })
   @FamilyResponse(SharingSettingsDto)
-  @ApiResponse({ status: 403, description: '가족 소속 필요' })
+  @FamilyErrorResponse({ status: 403, description: '가족 소속 필요' })
   async getSharing(@Req() req: AuthenticatedRequest) {
     return familyResult(await this.service.getSharingSettings(req.user.id));
   }
@@ -203,9 +231,9 @@ export class FamilyController {
   @Patch('sharing-settings')
   @ApiOperation({ summary: '내 검사 정보 공유 설정 변경' })
   @FamilyResponse(SharingSettingsDto)
-  @ApiResponse({ status: 400, description: '현재 공유 안내 동의 필요' })
-  @ApiResponse({ status: 403, description: '가족 소속 필요' })
-  @ApiResponse({ status: 503, description: '공유 안내 버전 미설정' })
+  @FamilyErrorResponse({ status: 400, description: '현재 공유 안내 동의 필요' })
+  @FamilyErrorResponse({ status: 403, description: '가족 소속 필요' })
+  @FamilyErrorResponse({ status: 503, description: '공유 안내 버전 미설정' })
   async updateSharing(
     @Req() req: AuthenticatedRequest,
     @Body() body: UpdateSharingSettingsDto,
@@ -222,7 +250,7 @@ export class FamilyController {
   @Get('sync-settings')
   @ApiOperation({ summary: '가족 동기화 모드 조회' })
   @FamilyResponse(SyncSettingsDto)
-  @ApiResponse({ status: 403, description: '가족 소속 필요' })
+  @FamilyErrorResponse({ status: 403, description: '가족 소속 필요' })
   async getSyncSettings(@Req() req: AuthenticatedRequest) {
     return familyResult(await this.service.getSyncSettings(req.user.id));
   }
@@ -230,10 +258,11 @@ export class FamilyController {
   @Patch('sync-settings')
   @ApiOperation({
     summary: '가족 동기화 모드 저장',
-    description: '예약 실행은 후속 연동 범위입니다.',
+    description: '모드별 공개 기준 시각을 가족 조회에 적용합니다.',
   })
   @FamilyResponse(SyncSettingsDto)
-  @ApiResponse({ status: 403, description: '가족 관리자 권한 필요' })
+  @FamilyErrorResponse({ status: 400, description: '잘못된 동기화 모드' })
+  @FamilyErrorResponse({ status: 403, description: '가족 관리자 권한 필요' })
   async updateSyncSettings(
     @Req() req: AuthenticatedRequest,
     @Body() body: SyncSettingsDto,
@@ -246,7 +275,7 @@ export class FamilyController {
   @Get('notification-settings')
   @ApiOperation({ summary: '내 가족 알림 수신 설정 조회' })
   @FamilyResponse(NotificationSettingsDto)
-  @ApiResponse({ status: 403, description: '가족 소속 필요' })
+  @FamilyErrorResponse({ status: 403, description: '가족 소속 필요' })
   async getNotificationSettings(@Req() req: AuthenticatedRequest) {
     return familyResult(await this.service.notificationSettings(req.user.id));
   }
@@ -257,7 +286,11 @@ export class FamilyController {
     description: '세 설정을 함께 저장합니다. 알림 발송은 후속 연동 범위입니다.',
   })
   @FamilyResponse(NotificationSettingsDto)
-  @ApiResponse({ status: 403, description: '가족 소속 필요' })
+  @FamilyErrorResponse({
+    status: 400,
+    description: '세 가지 Boolean 설정 필요',
+  })
+  @FamilyErrorResponse({ status: 403, description: '가족 소속 필요' })
   async updateNotificationSettings(
     @Req() req: AuthenticatedRequest,
     @Body()
@@ -273,6 +306,35 @@ export class FamilyController {
         cautionNotificationsEnabled,
         sosNotificationsEnabled,
       }),
+    );
+  }
+
+  @Get('safe-code')
+  @ApiOperation({ summary: '가족 암구호 설정 및 질문 조회' })
+  @FamilyResponse(SafeCodeDto)
+  @FamilyErrorResponse({ status: 403, description: '가족 소속 필요' })
+  async getSafeCode(@Req() req: AuthenticatedRequest) {
+    return familyResult(await this.service.getSafeCode(req.user.id));
+  }
+
+  @Patch('safe-code')
+  @ApiOperation({
+    summary: '관리자 가족 암구호 등록·변경',
+    description: '서버 재인증 검증기 연동 전에는 503을 반환합니다.',
+  })
+  @FamilyResponse(SafeCodeDto)
+  @FamilyErrorResponse({ status: 400, description: '질문 또는 정답 입력 오류' })
+  @FamilyErrorResponse({
+    status: 403,
+    description: '가족 관리자 권한 및 재인증 필요',
+  })
+  @FamilyErrorResponse({ status: 503, description: '재인증 검증기 미연동' })
+  async updateSafeCode(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: UpdateSafeCodeDto,
+  ) {
+    return familyResult(
+      await this.service.updateSafeCode(req.user.id, body, req.headers),
     );
   }
 

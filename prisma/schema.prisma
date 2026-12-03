@@ -115,8 +115,20 @@ model FamilyGroup {
   syncMode    FamilySyncMode     @default(IMMEDIATE)
   members     FamilyMember[]
   invitations FamilyInvitation[]
+  safeCode    FamilySafeCode?
 
   @@map("family_groups")
+}
+
+model FamilySafeCode {
+  familyId     String      @id @db.Uuid
+  family       FamilyGroup @relation(fields: [familyId], references: [id], onDelete: Cascade)
+  questionId   String
+  questionText String
+  answerHash   String
+  updatedAt    DateTime    @updatedAt
+
+  @@map("family_safe_codes")
 }
 
 model FamilyMember {

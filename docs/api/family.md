@@ -27,4 +27,39 @@ P0 필드명은 현재 Swagger 기준이다. Notion 계약은 권한 문제로 �
 
 공유 안내 게시 후 `FAMILY_SHARING_CONSENT_VERSION`을 같은 버전으로 설정한다. 공유 ON은 이 값과 일치하는 동의를 요구하고 최초 동의 시각을 기록한다. 알림 세 항목의 기본값은 false다.
 
-IMMEDIATE 모드에서는 대시보드와 구성원 목록에 공유에 동의한 구성원의 보관 기간 내 완료 검사 시각만 `recentAnalysisAt`으로 제공한다. 공유 철회 시 즉시 null로 응답한다. HOURLY/DAILY는 모드 저장까지만 지원하며 예약 집계 연동 전에는 해당 필드가 null이다. 위험 라벨과 실제 푸시 발송은 후속 연동 범위다. 세이프 암구호는 검증된 재인증 및 변경 알림 경로가 필요하다.
+가족 조회는 현재 가족 소속, 공유 설정, 완료 상태 및 보관 기간을 매 요청에서 검사한다. `recentAnalysisAt`, `recentRiskLevel`, `protectionStatus`는 해당되는 검사만 반환한다. 위험 단계는 `SAFE`, `CAUTION`, `DANGER`만 허용하며, 알 수 없는 값은 null이다. 명시적인 SAFE만 PROTECTED로 표시한다. 원본 검사 자료, 공급자 원문, 점수, 상세 이유는 응답에 포함되지 않는다.
+
+- IMMEDIATE는 저장이 완료된 최신 검사를 다음 조회부터 보여준다.
+- HOURLY는 마지막 정각까지 완료된 검사 중 최신 검사를 보여준다.
+- DAILY는 `FAMILY_DAILY_SYNC_HOUR_KST`에 18~23시를 설정했을 때 마지막 공개 시각으로 끝나는 24시간 내 구성원별 최신 검사를 보여준다. 설정이 없거나 유효하지 않으면 해당 검사 필드가 null이다.
+- 공개 시각은 조회에서 적용한다. 백그라운드 배치, 알림 예약 및 FCM 발송은 운영 모듈 연동 범위다.
+
+## 가족 세이프 암구호
+
+| 메서드 | 경로 | 동작 |
+| --- | --- | --- |
+| GET | /api/family/safe-code | 가족 구성원에게 configured, questionId, questionText, updatedAt, syncMode 반환 |
+| PATCH | /api/family/safe-code | ADMIN 및 검증된 재인증을 요구하며 questionId, questionText, answer를 저장 요청으로 사용 |
+
+`FamilyReauthentication` 공급자는 Auth에서 발급한 최신·일회용 재인증 증명을 사용자, 가족, 암구호 변경 동작에 묶어 검증하고 소비해야 한다. 현재 브랜치에는 이 공급자가 없어 ADMIN의 유효한 PATCH 요청은 503, MEMBER는 403을 반환한다. 등록과 변경 모두 재인증을 적용하며, 답은 무작위 솔트를 사용한 scrypt 해시로만 저장한다. 질문은 가족에게 표시되는 텍스트다. 웹 서버 또는 프록시에서 암구호 PATCH의 요청 본문과 인증 헤더를 로그에 남기지 않도록 운영 설정이 필요하다. 변경 알림은 발송 계층 연동 후 연결해야 한다.
+
+## 기존 12개 API 검증
+
+GitHub #34의 공개 정책으로 아래 항목을 검증했다. Notion은 연결된 계정에 404를 반환해 필드명, 필수값 및 상태 코드를 대조하지 못했다.
+
+| 기존 API | GitHub #34 대비 | 권한·DB 동작 |
+| --- | --- | --- |
+| GET /api/family | 연결 여부 및 가족 요약 제공. 실제 플랜 판별 대기 | JWT 사용자의 멤버십 조회, 미가입 null |
+| GET /api/family/dashboard | 정원·구성원·공유 검사 제공. 표시명·구독·이용량 대기 | 멤버십/동의 조건을 DB 조회에 적용, 미가입 403 |
+| GET /api/family/members | 구성원·역할·공유 검사 제공. 표시명 대기 | 같은 가족만 조회, 미가입 403 |
+| POST /api/family/invitations | 코드·만료 제공. 공유 링크 대기 | ADMIN 전용, 트랜잭션으로 재발급·폐기, 201/403/503 |
+| POST /api/family/invitations/verify | 코드 확인·가족명·정원 제공. 방장 표시명 대기 | JWT 필요, 코드 미소비, 200/400/429/503 |
+| POST /api/family/invitations/accept | 코드 단일 필수값, 가입 시 공유 기본 OFF | 정원·중복·소비 원자 처리, 201/400/409/429/503 |
+| GET /api/family/sharing-settings | 본인 공유 설정·동의 시각 조회 | JWT 사용자만 조회, 미가입 403 |
+| PATCH /api/family/sharing-settings | 본인 동의 버전 확인 및 철회 | 사용자 잠금 후 저장, 200/400/403/503 |
+| GET /api/family/sync-settings | 가족 동기화 모드 조회 | 구성원에게만 제공 |
+| PATCH /api/family/sync-settings | ADMIN 모드 변경 및 조회 시점 적용. 백그라운드 연동 대기 | DB 관리자 확인 및 그룹 잠금, 200/400/403 |
+| GET /api/family/notification-settings | 본인 수신 설정 3종 조회 | 멤버십 기준 본인만 조회 |
+| PATCH /api/family/notification-settings | 본인 수신 설정 3종 저장. 실제 알림 발송 대기 | 사용자 잠금 후 자신의 행만 수정, 200/400/403 |
+
+인증 실패는 401이다. 모든 Family 응답은 공통 `{ isSuccess, code, message, result }` 형태를 사용한다. 오류 응답 스키마와 429의 `Retry-After`는 Swagger에 표시한다.

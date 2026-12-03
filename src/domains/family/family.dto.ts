@@ -3,6 +3,7 @@ import { FamilyRole, FamilySyncMode } from '@prisma/client';
 import {
   IsBoolean,
   IsEnum,
+  Matches,
   IsString,
   MaxLength,
   ValidateIf,
@@ -52,9 +53,15 @@ export class FamilyMemberDto {
     format: 'date-time',
     nullable: true,
     description:
-      'IMMEDIATE 모드에서 본인이 공유한 보관 기간 내 최신 완료 검사 시각',
+      '동기화 기준 시각에 공개 가능한 보관 기간 내 최신 완료 검사 시각',
   })
   recentAnalysisAt!: Date | null;
+
+  @ApiProperty({ enum: ['SAFE', 'CAUTION', 'DANGER'], nullable: true })
+  recentRiskLevel!: 'SAFE' | 'CAUTION' | 'DANGER' | null;
+
+  @ApiProperty({ enum: ['PROTECTED', 'CAUTION', 'DANGER'], nullable: true })
+  protectionStatus!: 'PROTECTED' | 'CAUTION' | 'DANGER' | null;
 }
 
 export class FamilyDashboardDto extends FamilyDto {
@@ -136,4 +143,41 @@ export class NotificationSettingsDto {
   @ApiProperty({ default: false })
   @IsBoolean()
   sosNotificationsEnabled!: boolean;
+}
+
+export class UpdateSafeCodeDto {
+  @ApiProperty({ maxLength: 100 })
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(100)
+  questionId!: string;
+
+  @ApiProperty({ maxLength: 200 })
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(200)
+  questionText!: string;
+
+  @ApiProperty({ writeOnly: true, maxLength: 128 })
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(128)
+  answer!: string;
+}
+
+export class SafeCodeDto {
+  @ApiProperty()
+  configured!: boolean;
+
+  @ApiProperty({ type: String, nullable: true })
+  questionId!: string | null;
+
+  @ApiProperty({ type: String, nullable: true })
+  questionText!: string | null;
+
+  @ApiProperty({ type: String, format: 'date-time', nullable: true })
+  updatedAt!: Date | null;
+
+  @ApiProperty({ enum: FamilySyncMode })
+  syncMode!: FamilySyncMode;
 }
