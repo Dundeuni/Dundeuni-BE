@@ -42,7 +42,10 @@ dbDescribe('STRIDE and recheck PostgreSQL round trip', () => {
       ctx: AiImageAnalysisRequestV1,
     ): Promise<unknown> => {
       expect(file.buffer).toEqual(ctx.file.buffer);
-      return warnings(wire(ctx), true, 'F203');
+      const data = warnings(wire(ctx), true, 'F203');
+      data.recheck.axes.generation.stages[0].score = 0.823;
+      data.recheck.axes.manipulation.stages[1].score = 0.739;
+      return data;
     },
   );
   const http = () => request(app.getHttpServer());
@@ -239,7 +242,7 @@ dbDescribe('STRIDE and recheck PostgreSQL round trip', () => {
     const { body } = await post(key).expect(202);
     const id = body.result.analysisId;
     expect(body.result).toMatchObject({
-      aiGenerationScore: null,
+      aiGenerationScore: 82,
       aiRiskLevel: null,
       reasons: [],
     });
@@ -271,20 +274,36 @@ dbDescribe('STRIDE and recheck PostgreSQL round trip', () => {
         }),
       ]),
     );
-    expect(JSON.stringify(stored.map((r) => r.recheck))).not.toMatch(
-      /requestId|analysisId|elementId|Sha256|policyHash|localization|score|threshold/i,
-    );
+    for (const row of stored) {
+      const { finalDisplayScore, ...evidence } = row.recheck as Record<
+        string,
+        unknown
+      >;
+      expect(finalDisplayScore).toBe(row.kind === 'GENERATION' ? 82 : 74);
+      expect(JSON.stringify(evidence)).not.toMatch(
+        /requestId|analysisId|elementId|Sha256|policyHash|localization|score|threshold/i,
+      );
+    }
     settings.DUNDEUNI_RECHECK = '0';
     const detail = await get('analysis/' + id),
       history = await get('history/' + id),
       summary = summaryInput(stored);
+    const paginated = await get('analysis/history/' + id);
+    expect(paginated.aiGenerationScore).toBe(82);
+    expect(history.aiGenerationScore).toBe(82);
     expect(detail.overallResult.decisionLabel).toBe('위험');
     expect(summary.overallResult.decision).toBe(detail.overallResult.decision);
     for (const [kind, decision] of [
       ['generation', 'AI_GENERATED_SUSPECTED'],
       ['manipulation', 'MANIPULATION_SUSPECTED'],
     ] as const) {
-      const expected = { decision, displayScore: null };
+      const expected = {
+        decision,
+        displayScore: kind === 'generation' ? 82 : 74,
+      };
+      expect(paginated.detail.modelResults).toContainEqual(
+        expect.objectContaining({ ...expected, kind: kind.toUpperCase() }),
+      );
       expect(detail.models[kind]).toMatchObject(expected);
       expect(summary[kind]).toMatchObject(expected);
       expect(history.modelResults).toContainEqual(
@@ -292,7 +311,7 @@ dbDescribe('STRIDE and recheck PostgreSQL round trip', () => {
       );
     }
     expect(JSON.stringify([body, detail, history, summary])).not.toMatch(
-      /"recheck"|inputSha256|rawScore|policyHash|localization|1차 무경고/,
+      /"recheck"|finalDisplayScore|inputSha256|rawScore|policyHash|localization|1차 무경고/,
     );
     await db.analysis.update({ where: { id }, data: { userId: randomUUID() } });
     for (const path of ['analysis', 'history'])
@@ -321,7 +340,7 @@ dbDescribe('STRIDE and recheck PostgreSQL round trip', () => {
           .send({ elementId })
           .expect(202)
       ).body.result;
-      expect(result.aiGenerationScore).toBeNull();
+      expect(result.aiGenerationScore).toBe(82);
       const ctx = analyze.mock.calls[0][1];
       expect(ctx).toMatchObject({
         elementId,
@@ -343,6 +362,22 @@ dbDescribe('STRIDE and recheck PostgreSQL round trip', () => {
       ).toBe('위험');
     },
   );
+  it('retains zero and the last CLEAR score through storage and replay', async () => {
+    analyze.mockImplementationOnce(async (_, ctx) => {
+      const data = wire(ctx);
+      data.recheck.axes.generation.stages[0].score = 0;
+      data.recheck.axes.manipulation.stages[1].score = 0.316;
+      return data;
+    });
+    const key = randomUUID();
+    const first = (await post(key).expect(202)).body;
+    expect(first.result.aiGenerationScore).toBe(0);
+    expect((await post(key).expect(202)).body).toEqual(first);
+    const detail = await get('analysis/' + first.result.analysisId);
+    expect(detail.models.generation.displayScore).toBe(0);
+    expect(detail.models.manipulation.displayScore).toBe(32);
+    expect(analyze).toHaveBeenCalledTimes(1);
+  });
   it('ignores unsolicited evidence and reads legacy NULL unchanged after activation', async () => {
     settings.DUNDEUNI_RECHECK = '0';
     const { analysisId, aiGenerationScore } = (await post().expect(202)).body

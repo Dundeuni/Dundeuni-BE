@@ -88,7 +88,7 @@ describe('STRIDE primary and recheck-v1', () => {
     expect(
       effectiveModel('manipulation', data.manipulation, manipulation)
         .displayScore,
-    ).toBe(man ? null : 100);
+    ).toBe(man ? 50 : 20);
   });
   it.each([
     'TIMEOUT',
@@ -110,6 +110,47 @@ describe('STRIDE primary and recheck-v1', () => {
       finalDecision: 'INCONCLUSIVE',
     });
     expect(reviews.generation?.finalDecision).toBe('AI_GENERATED_SUSPECTED');
+  });
+  it('keeps the TruFor warning score when F203 is skipped', () => {
+    const data = warnings(wire(), false, 'TruFor');
+    data.recheck.axes.manipulation.stages[0].score = 0.875;
+    const review = validateRechecks(data, testPolicy).manipulation;
+    expect(
+      effectiveModel('manipulation', data.manipulation, review),
+    ).toMatchObject({ decision: 'MANIPULATION_SUSPECTED', displayScore: 88 });
+  });
+  it('never carries an intermediate CLEAR into an interrupted or untrusted verdict', () => {
+    const data = wire();
+    data.recheck.axes.manipulation.stages[1] = stage('F203', 'TIMEOUT');
+    data.recheck.axes.manipulation.finalDecision = 'INCONCLUSIVE';
+    for (const review of [
+      validateRechecks(data, testPolicy).manipulation,
+      validateRechecks(data, 'wrong').manipulation,
+      validateRechecks({ ...data, recheck: null }, testPolicy).manipulation,
+    ]) {
+      expect(review).not.toHaveProperty('finalDisplayScore');
+      expect(
+        effectiveModel('manipulation', data.manipulation, review),
+      ).toMatchObject({ decision: 'INCONCLUSIVE', displayScore: null });
+    }
+  });
+  it('preserves pre-change records and rejects malformed stored display scores', () => {
+    const data = warnings(wire(), true);
+    const reviews = validateRechecks(data, testPolicy);
+    for (const finalDisplayScore of [undefined, null, -1, 101, 0.4, '41']) {
+      expect(
+        effectiveModel('generation', data.generation, {
+          ...reviews.generation,
+          finalDisplayScore,
+        }).displayScore,
+      ).toBeNull();
+      expect(
+        effectiveModel('manipulation', data.manipulation, {
+          ...reviews.manipulation,
+          finalDisplayScore,
+        }).displayScore,
+      ).toBe(100);
+    }
   });
   it('preserves primary warnings and accepts skipped follow-ups', () => {
     const data = wire();
