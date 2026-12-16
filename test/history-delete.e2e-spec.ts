@@ -1,4 +1,4 @@
-import { INestApplication } from '@nestjs/common';
+import { ExecutionContext, INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
@@ -18,7 +18,7 @@ describe('history deletion', () => {
     })
       .overrideGuard(AuthSessionGuard)
       .useValue({
-        canActivate: (context) => {
+        canActivate: (context: ExecutionContext) => {
           const req = context.switchToHttp().getRequest();
           if (req.headers.authorization !== 'Bearer test') return false;
           req.user = { id: 'owner' };

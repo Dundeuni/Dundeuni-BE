@@ -1,4 +1,11 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
+import type { Request, Response, NextFunction } from 'express';
+import {
+  hashRefreshToken,
+  AuthTokenService,
+} from '../src/domains/auth/auth-token.service';
+import { AuthRepository } from '../src/domains/auth/auth.repository';
+import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import { execFileSync } from 'node:child_process';
@@ -60,6 +67,21 @@ dbDescribe('Local auth with real PostgreSQL (isolated database)', () => {
     app.useGlobalPipes(
       new ValidationPipe({ transform: true, whitelist: true }),
     );
+    // Drop the socket only when the controller tries to send a successful response.
+    app.use((req: Request, res: Response, next: NextFunction) => {
+      if (
+        req.path === '/api/auth/logout' &&
+        req.headers['x-test-drop'] === '1'
+      ) {
+        const send = res.send.bind(res);
+        res.send = (body) => {
+          if (res.statusCode !== 200) return send(body);
+          res.destroy();
+          return res;
+        };
+      }
+      next();
+    });
     await app.init();
   }, 60000);
   afterAll(async () => {
@@ -190,5 +212,142 @@ dbDescribe('Local auth with real PostgreSQL (isolated database)', () => {
     await post('login')
       .send({ email: account.email, password: 'incorrect-password' })
       .expect(401);
+  });
+
+  const login = async (): Promise<typeof first> =>
+    (await post('login').send(account).expect(200)).body.result;
+  const logout = (access: string) =>
+    post('logout').set('Authorization', 'Bearer ' + access);
+  const get = (path: string, access: string) =>
+    request(app.getHttpServer())
+      .get('/api/' + path)
+      .set('Authorization', 'Bearer ' + access);
+  const refresh = (refreshToken: string) =>
+    post('refresh').send({ refreshToken });
+  const success = {
+    isSuccess: true,
+    code: 'AUTH200',
+    message: '로그아웃했습니다.',
+    result: null,
+  };
+  async function blocked(session: typeof first) {
+    for (const path of ['auth/me', 'history', 'family/dashboard']) {
+      const res = await get(path, session.accessToken).expect(401);
+      expect(res.body.code).toBe('AUTH401');
+    }
+    await request(app.getHttpServer())
+      .delete('/api/history/' + randomUUID())
+      .set('Authorization', 'Bearer ' + session.accessToken)
+      .expect(401);
+    await refresh(session.refreshToken).expect(401);
+  }
+  it('acknowledges a lost logout response without restoring access or changing revocation time', async () => {
+    const current = await login(),
+      other = await login();
+    const where = { tokenHash: hashRefreshToken(current.refreshToken) };
+    const profile = await get('auth/me', current.accessToken).expect(200);
+    expect(profile.body.result).toEqual(current.user);
+    await expect(
+      logout(current.accessToken)
+        .set('x-test-drop', '1')
+        .then((r) => r.status),
+    ).rejects.toMatchObject({ code: 'ECONNRESET' });
+    const row = await db.authSession.findUniqueOrThrow({ where });
+    expect(row.revokedAt).not.toBeNull();
+    await blocked(current);
+    await logout(current.accessToken).expect(200, success);
+    expect(
+      (await db.authSession.findUniqueOrThrow({ where })).revokedAt,
+    ).toEqual(row.revokedAt);
+    await blocked(current);
+    await get('auth/me', other.accessToken).expect(200);
+    await refresh(other.refreshToken).expect(200);
+  });
+  it('handles parallel duplicate logout requests', async () => {
+    const session = await login();
+    await Promise.all(
+      Array.from({ length: 4 }, () =>
+        logout(session.accessToken).expect(200, success),
+      ),
+    );
+    await blocked(session);
+  });
+  it('does not resurrect a session when logout wins after refresh has read it', async () => {
+    const session = await login();
+    const repo = app.get(AuthRepository);
+    const rotate = repo.rotateSession.bind(repo);
+    const spy = jest
+      .spyOn(repo, 'rotateSession')
+      .mockImplementationOnce(async (...args) => {
+        await logout(session.accessToken).expect(200, success);
+        return rotate(...args);
+      });
+    try {
+      await refresh(session.refreshToken).expect(401);
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+    await blocked(session);
+  });
+  it('invalidates both token pairs when refresh wins during logout', async () => {
+    const session = await login();
+    const repo = app.get(AuthRepository);
+    const revoke = repo.revokeSession.bind(repo);
+    let rotated: typeof first | undefined;
+    const spy = jest
+      .spyOn(repo, 'revokeSession')
+      .mockImplementationOnce(async (...args) => {
+        rotated = (await refresh(session.refreshToken).expect(200)).body.result;
+        return revoke(...args);
+      });
+    try {
+      await logout(session.accessToken).expect(200, success);
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+    await blocked(session);
+    await blocked(rotated!);
+    await logout(rotated!.accessToken).expect(200, success);
+  });
+  it('requires refresh before logout with an expired access token', async () => {
+    const session = await login();
+    const row = await db.authSession.findUniqueOrThrow({
+      where: { tokenHash: hashRefreshToken(session.refreshToken) },
+    });
+    const expired = new JwtService().sign(
+      { sid: row.id, tokenUse: 'access' },
+      {
+        subject: session.user.id,
+        secret: process.env.JWT_ACCESS_SECRET,
+        issuer: 'dundeuni',
+        audience: 'dundeuni-app',
+        expiresIn: -1,
+      },
+    );
+    await get('auth/me', expired).expect(401);
+    await logout(expired).expect(401);
+    const renewed = (await refresh(session.refreshToken).expect(200)).body
+      .result;
+    await get('auth/me', renewed.accessToken).expect(200);
+    await logout(renewed.accessToken).expect(200, success);
+    await logout(expired).expect(401);
+    await blocked(renewed);
+  });
+  it('rejects a different subject and an expired session even on replay', async () => {
+    const session = await login();
+    const where = { tokenHash: hashRefreshToken(session.refreshToken) };
+    const row = await db.authSession.findUniqueOrThrow({ where });
+    const wrong = app.get(AuthTokenService).issueAccess(randomUUID(), row.id);
+    await logout(wrong).expect(401);
+    await get('auth/me', session.accessToken).expect(200);
+    await logout(session.accessToken).expect(200, success);
+    await logout(wrong).expect(401);
+    await db.authSession.update({
+      where,
+      data: { expiresAt: new Date(Date.now() - 1000) },
+    });
+    await logout(session.accessToken).expect(401);
   });
 });

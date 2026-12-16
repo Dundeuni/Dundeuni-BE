@@ -7,7 +7,7 @@ import { AuthService } from './auth.service';
 import { AuthRepository } from './auth.repository';
 import { AuthTokenService } from './auth-token.service';
 import { PasswordService } from './password.service';
-import { AuthSessionGuard } from './auth-session.guard';
+import { AuthSessionGuard, LogoutGuard } from './auth-session.guard';
 import { AuthRateLimitGuard } from './auth-rate-limit.guard';
 
 @Module({
@@ -20,6 +20,7 @@ import { AuthRateLimitGuard } from './auth-rate-limit.guard';
     AuthTokenService,
     PasswordService,
     AuthSessionGuard,
+    LogoutGuard,
     AuthRateLimitGuard,
   ],
   exports: [AuthSessionGuard, AuthRepository, AuthTokenService],

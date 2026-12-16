@@ -16,7 +16,12 @@ import {
 } from '@nestjs/swagger';
 import { ApiErrorFilter } from '../../common/http/api-error';
 import { AuthService } from './auth.service';
-import { AuthRequest, AuthSessionGuard } from './auth-session.guard';
+import {
+  AuthRequest,
+  AuthSessionGuard,
+  LogoutGuard,
+  LogoutRequest,
+} from './auth-session.guard';
 import { AuthRateLimitGuard } from './auth-rate-limit.guard';
 import {
   LoginDto,
@@ -108,19 +113,20 @@ export class AuthController {
 
   @Post('logout')
   @HttpCode(200)
-  @UseGuards(AuthSessionGuard)
+  @UseGuards(LogoutGuard)
   @ApiBearerAuth()
   @ApiOperation({
     summary: '현재 기기 로그아웃',
     description:
-      '현재 세션의 Access/Refresh Token을 즉시 폐기합니다. 다른 기기는 유지됩니다.',
+      '현재 세션의 Access/Refresh Token을 즉시 폐기합니다. 유효 기간 내 같은 세션의 재요청도 200으로 응답합니다. 다른 기기는 유지됩니다.',
   })
   @ApiResponse({
     status: 200,
     description: 'AUTH200: 로그아웃 완료, result는 null',
   })
-  async logout(@Req() request: AuthRequest) {
-    await this.service.logout(request.user.id, request.authSessionId);
+  async logout(@Req() request: LogoutRequest) {
+    const { sub, sid } = request.logoutTarget;
+    await this.service.logout(sub, sid);
     return success('AUTH200', '로그아웃했습니다.', null);
   }
 }
