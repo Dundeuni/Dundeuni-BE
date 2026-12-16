@@ -1,5 +1,6 @@
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'node:crypto';
+import { familySyncCutoffs } from '../src/domains/family/family-sync';
 import { FamilyRepository } from '../src/domains/family/family.repository';
 import { FamilyService } from '../src/domains/family/family.service';
 import { PrismaService } from '../src/prisma/prisma.service';
@@ -12,6 +13,7 @@ describeWithDatabase('Family internal services (isolated PostgreSQL)', () => {
   const service = new FamilyService(
     new FamilyRepository(prisma),
     new ConfigService({
+      FAMILY_SHARING_CONSENT_VERSION: 'test-v1',
       FAMILY_INVITATION_SECRET: 'integration-test-secret-with-32-bytes',
     }),
   );
@@ -28,7 +30,12 @@ describeWithDatabase('Family internal services (isolated PostgreSQL)', () => {
     expect(new Set(groups.map((group) => group.id)).size).toBe(1);
     expect(
       await prisma.familyMember.findUnique({ where: { userId: owner } }),
-    ).toMatchObject({ role: 'ADMIN', slot: 1, sharingEnabled: false });
+    ).toMatchObject({
+      role: 'ADMIN',
+      slot: 1,
+      textSharingEnabled: false,
+      imageSharingEnabled: false,
+    });
   });
 
   it('revokes on reissue, verifies without consuming, and accepts once under concurrent access', async () => {
@@ -60,7 +67,8 @@ describeWithDatabase('Family internal services (isolated PostgreSQL)', () => {
       {
         data: expect.objectContaining({
           role: 'MEMBER',
-          sharingEnabled: false,
+          textSharingEnabled: false,
+          imageSharingEnabled: false,
         }),
       },
     ]);
@@ -74,23 +82,65 @@ describeWithDatabase('Family internal services (isolated PostgreSQL)', () => {
       service.issueInvitation(winner.data.userId),
     ).rejects.toMatchObject({ status: 403 });
     await expect(
-      service.setSharing(winner.data.userId, true),
+      service.updateSharingSettings(winner.data.userId, {
+        imageSharingEnabled: true,
+      }),
     ).rejects.toMatchObject({ status: 400 });
     await expect(
-      service.setSharing(winner.data.userId, true, 'test-v1'),
+      service.updateSharingSettings(winner.data.userId, {
+        imageSharingEnabled: true,
+        consentVersion: 'test-v1',
+      }),
     ).resolves.toMatchObject({
-      sharingEnabled: true,
-      consentedAt: expect.any(Date),
+      imageSharingEnabled: true,
+      imageSharingConsentedAt: expect.any(Date),
     });
     await expect(
-      service.setSharing(winner.data.userId, false),
-    ).resolves.toMatchObject({ sharingEnabled: false });
+      service.updateSharingSettings(winner.data.userId, {
+        imageSharingEnabled: false,
+      }),
+    ).resolves.toMatchObject({
+      textSharingEnabled: false,
+      imageSharingEnabled: false,
+    });
     await expect(
       service.disconnectMember(owner, winner.data.userId),
     ).resolves.toBe(true);
     await expect(
-      service.setSharing(winner.data.userId, true, 'test-v1'),
+      service.updateSharingSettings(winner.data.userId, {
+        imageSharingEnabled: true,
+        consentVersion: 'test-v1',
+      }),
     ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('excludes screen crops and unknown text sources when OCR source metadata exists', async () => {
+    const userId = randomUUID();
+    await service.provisionForVerifiedPayment(userId, '혼합 검사');
+    await service.updateSharingSettings(userId, {
+      textSharingEnabled: true,
+      consentVersion: 'test-v1',
+    });
+    await prisma.$transaction(async (tx) => {
+      // Shadow only this connection's analysis table with the #33 source format.
+      await tx.$executeRaw`CREATE TEMP TABLE analysis_requests
+        (LIKE public.analysis_requests) ON COMMIT DROP`;
+      await tx.$executeRaw`ALTER TABLE analysis_requests ADD COLUMN IF NOT EXISTS "textResult" JSONB`;
+      await tx.$executeRaw`INSERT INTO analysis_requests
+        (id, "userId", type, status, "requestHash", "createdAt", "completedAt", "expiresAt", "aiRiskLevel", "textResult")
+        SELECT gen_random_uuid(), ${userId}, 'TEXT', 'COMPLETED', 'test', now(),
+          now() - age * interval '1 second', now() + interval '1 day', risk, result
+        FROM (VALUES (4, 'SAFE', '{"sourceType":"TEXT"}'::jsonb),
+          (3, 'DANGER', '{"sourceType":"SCREEN_CROP"}'::jsonb),
+          (2, 'DANGER', '{"sourceType":"OTHER"}'::jsonb),
+          (1, 'DANGER', NULL)) AS records(age, risk, result)`;
+      const repository = new FamilyRepository(tx as PrismaService);
+      const [member] = await repository.members(
+        userId,
+        familySyncCutoffs(new Date()),
+      );
+      expect(member.recentRiskLevel).toBe('SAFE');
+    });
   });
 
   it('limits by account and IP across calls and services', async () => {

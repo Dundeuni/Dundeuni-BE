@@ -144,7 +144,7 @@ export class FamilyController {
   @ApiOperation({
     summary: '가족 대시보드',
     description:
-      '가족 및 정원 정보와 공유된 최신 검사 시각. 구독·이용량은 후속 연동 범위입니다.',
+      '가족 및 정원 정보와 동의한 유형 중 최신 검사 상태. 구독·이용량은 후속 연동 범위입니다.',
   })
   @FamilyResponse(FamilyDashboardDto)
   @FamilyErrorResponse({ status: 403, description: '가족 소속 필요' })
@@ -153,7 +153,9 @@ export class FamilyController {
   }
 
   @Get('members')
-  @ApiOperation({ summary: '내 가족 구성원 조회' })
+  @ApiOperation({
+    summary: '내 가족 구성원과 동의한 유형 중 최신 검사 상태 조회',
+  })
   @FamilyResponse(FamilyMemberDto, { array: true })
   @FamilyErrorResponse({ status: 403, description: '가족 소속 필요' })
   async members(@Req() req: AuthRequest) {
@@ -217,12 +219,21 @@ export class FamilyController {
       body.code,
     );
     const data = this.unwrap(outcome, res);
-    const { familyId, role, sharingEnabled } = data;
-    return familyResult({ familyId, role, sharingEnabled }, 201);
+    const { familyId, role, textSharingEnabled, imageSharingEnabled } = data;
+    return familyResult(
+      {
+        familyId,
+        role,
+        textSharingEnabled,
+        imageSharingEnabled,
+        sharingEnabled: textSharingEnabled && imageSharingEnabled,
+      },
+      201,
+    );
   }
 
   @Get('sharing-settings')
-  @ApiOperation({ summary: '내 검사 정보 공유 설정 조회' })
+  @ApiOperation({ summary: '내 텍스트·이미지 검사 공유 설정 조회' })
   @FamilyResponse(SharingSettingsDto)
   @FamilyErrorResponse({ status: 403, description: '가족 소속 필요' })
   async getSharing(@Req() req: AuthRequest) {
@@ -230,7 +241,11 @@ export class FamilyController {
   }
 
   @Patch('sharing-settings')
-  @ApiOperation({ summary: '내 검사 정보 공유 설정 변경' })
+  @ApiOperation({
+    summary: '내 텍스트·이미지 검사 공유 설정 변경',
+    description:
+      '유형별 토글 또는 구형 sharingEnabled 중 한 형식만 전달합니다. 구형 ON으로 새 동의를 만들 수 없습니다. 생략한 유형은 유지하며 true 요청에는 현재 consentVersion이 필요합니다.',
+  })
   @FamilyResponse(SharingSettingsDto)
   @FamilyErrorResponse({ status: 400, description: '현재 공유 안내 동의 필요' })
   @FamilyErrorResponse({ status: 403, description: '가족 소속 필요' })
@@ -240,11 +255,7 @@ export class FamilyController {
     @Body() body: UpdateSharingSettingsDto,
   ) {
     return familyResult(
-      await this.service.updateSharingSettings(
-        req.user.id,
-        body.sharingEnabled,
-        body.consentVersion,
-      ),
+      await this.service.updateSharingSettings(req.user.id, body),
     );
   }
 

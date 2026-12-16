@@ -71,7 +71,19 @@ export class FamilyRepository {
           CASE WHEN analysis."aiRiskLevel" IN ('SAFE', 'CAUTION', 'DANGER')
             THEN analysis."aiRiskLevel" END AS risk
         FROM analysis_requests AS analysis
-        WHERE member."sharingEnabled"
+        WHERE (
+            (member."textSharingEnabled" AND analysis.type = 'TEXT'
+              -- #33 stores OCR as TEXT. Until its column lands, only the enum exists.
+              -- With that column, require an explicit direct-text source.
+              AND (to_jsonb(analysis)->'textResult' IS NULL
+                OR to_jsonb(analysis)#>>'{textResult,sourceType}' = 'TEXT')
+              AND analysis."imageResultStatus" IS NULL
+              AND NOT EXISTS (
+                SELECT 1 FROM analysis_model_results AS model
+                WHERE model."analysisId" = analysis.id
+              ))
+            OR (member."imageSharingEnabled" AND analysis.type = 'IMAGE')
+          )
           AND (
             family."syncMode" = 'IMMEDIATE'
             OR (family."syncMode" = 'HOURLY'

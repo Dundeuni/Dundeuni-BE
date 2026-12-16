@@ -53,7 +53,7 @@ export class FamilyMemberDto {
     format: 'date-time',
     nullable: true,
     description:
-      '동기화 기준 시각에 공개 가능한 보관 기간 내 최신 완료 검사 시각',
+      '동의한 유형 중 동기화 및 보관 조건을 만족하는 최신 완료 검사 시각',
   })
   recentAnalysisAt!: Date | null;
 
@@ -88,40 +88,78 @@ export class VerifiedInvitationDto extends FamilyCapacityDto {
   expiresAt!: Date;
 }
 
-export class JoinedFamilyDto {
+class SharingFlagsDto {
+  @ApiProperty({
+    deprecated: true,
+    description:
+      '두 유형이 모두 ON일 때만 true. 일부 공유는 개별 필드로 확인합니다.',
+  })
+  sharingEnabled!: boolean;
+
+  @ApiProperty({ default: false })
+  textSharingEnabled!: boolean;
+
+  @ApiProperty({ default: false })
+  imageSharingEnabled!: boolean;
+}
+
+export class JoinedFamilyDto extends SharingFlagsDto {
   @ApiProperty({ format: 'uuid' })
   familyId!: string;
 
   @ApiProperty({ enum: FamilyRole, example: 'MEMBER' })
   role!: FamilyRole;
-
-  @ApiProperty({ example: false })
-  sharingEnabled!: boolean;
 }
 
 export class UpdateSharingSettingsDto {
-  @ApiProperty()
+  @ApiProperty({
+    required: false,
+    deprecated: true,
+    description:
+      '유형별 필드와 혼용 금지. false는 모두 철회, true는 두 유형이 이미 현재 버전으로 동의된 경우에만 유지',
+  })
+  @ValidateIf((_, value) => value !== undefined)
   @IsBoolean()
-  sharingEnabled!: boolean;
+  sharingEnabled?: boolean;
+
+  @ApiProperty({ required: false, example: true })
+  @ValidateIf((_, value) => value !== undefined)
+  @IsBoolean()
+  textSharingEnabled?: boolean;
+
+  @ApiProperty({ required: false, example: false })
+  @ValidateIf((_, value) => value !== undefined)
+  @IsBoolean()
+  imageSharingEnabled?: boolean;
 
   @ApiProperty({
     required: false,
-    description: '공유 ON 요청에 필요한 현재 안내 동의 버전',
+    example: 'family-v2',
+    description: '하나라도 true이면 GET에서 받은 requiredConsentVersion 필수',
   })
-  @ValidateIf((dto: UpdateSharingSettingsDto) => dto.sharingEnabled)
+  @ValidateIf((_, value) => value !== undefined)
   @IsString()
   @MaxLength(100)
   consentVersion?: string;
 }
 
-export class SharingSettingsDto {
-  @ApiProperty()
-  sharingEnabled!: boolean;
+export class SharingSettingsDto extends SharingFlagsDto {
+  @ApiProperty({
+    type: String,
+    format: 'date-time',
+    nullable: true,
+    deprecated: true,
+    description: '통합 동의 시각이 없어 항상 null',
+  })
+  consentedAt!: null;
 
   @ApiProperty({ type: String, format: 'date-time', nullable: true })
-  consentedAt!: Date | null;
+  textSharingConsentedAt!: Date | null;
 
-  @ApiProperty({ type: String, nullable: true })
+  @ApiProperty({ type: String, format: 'date-time', nullable: true })
+  imageSharingConsentedAt!: Date | null;
+
+  @ApiProperty({ type: String, nullable: true, example: 'family-v2' })
   requiredConsentVersion!: string | null;
 }
 

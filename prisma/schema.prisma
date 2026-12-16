@@ -132,15 +132,18 @@ model FamilySafeCode {
 }
 
 model FamilyMember {
-  userId         String      @id
-  familyId       String      @db.Uuid
-  family         FamilyGroup @relation(fields: [familyId], references: [id], onDelete: Cascade)
-  role           FamilyRole
-  slot           Int
-  joinedAt       DateTime    @default(now())
-  sharingEnabled Boolean     @default(false)
-  consentedAt    DateTime?
-  consentVersion String?
+  userId                     String      @id
+  familyId                   String      @db.Uuid
+  family                     FamilyGroup @relation(fields: [familyId], references: [id], onDelete: Cascade)
+  role                       FamilyRole
+  slot                       Int
+  joinedAt                   DateTime    @default(now())
+  textSharingEnabled         Boolean     @default(false)
+  textSharingConsentedAt     DateTime?
+  textSharingConsentVersion  String?
+  imageSharingEnabled        Boolean     @default(false)
+  imageSharingConsentedAt    DateTime?
+  imageSharingConsentVersion String?
 
   dangerNotificationsEnabled  Boolean @default(false)
   cautionNotificationsEnabled Boolean @default(false)

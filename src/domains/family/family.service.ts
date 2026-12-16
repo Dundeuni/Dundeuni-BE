@@ -11,8 +11,40 @@ import { createHmac, randomBytes, randomInt, scrypt } from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 import { ApiError } from '../../common/http/api-error';
 import { FamilyReauthentication } from './family-reauthentication';
+import type { UpdateSharingSettingsDto } from './family.dto';
 import { FamilyRepository } from './family.repository';
 import { familySyncCutoffs } from './family-sync';
+
+const sharingSelect = {
+  textSharingEnabled: true,
+  imageSharingEnabled: true,
+  textSharingConsentVersion: true,
+  imageSharingConsentVersion: true,
+  textSharingConsentedAt: true,
+  imageSharingConsentedAt: true,
+} as const;
+
+function sharingResponse(
+  member: Prisma.FamilyMemberGetPayload<{ select: typeof sharingSelect }>,
+  version: string | undefined,
+) {
+  const {
+    textSharingEnabled,
+    imageSharingEnabled,
+    textSharingConsentedAt,
+    imageSharingConsentedAt,
+  } = member;
+  return {
+    textSharingEnabled,
+    imageSharingEnabled,
+    textSharingConsentedAt,
+    imageSharingConsentedAt,
+    sharingEnabled: textSharingEnabled && imageSharingEnabled,
+    // There is no single consent event for two independent scopes.
+    consentedAt: null,
+    requiredConsentVersion: version ?? null,
+  };
+}
 
 const INVITATION_TTL = 24 * 60 * 60 * 1000;
 const ATTEMPT_WINDOW = 10 * 60 * 1000;
@@ -103,42 +135,98 @@ export class FamilyService {
     return this.repository.transaction(async (tx) => {
       const member = await tx.familyMember.findUnique({
         where: { userId },
-        select: { sharingEnabled: true, consentedAt: true },
+        select: sharingSelect,
       });
       if (!member) throw this.memberRequired();
-      return {
-        ...member,
-        requiredConsentVersion: this.consentVersion() ?? null,
-      };
+      return sharingResponse(member, this.consentVersion());
     });
   }
 
-  async updateSharingSettings(
+  updateSharingSettings(
     userId: string,
-    enabled: boolean,
-    acceptedVersion?: string,
+    {
+      sharingEnabled,
+      textSharingEnabled,
+      imageSharingEnabled,
+      consentVersion,
+    }: UpdateSharingSettingsDto,
   ) {
-    if (!(await this.repository.membership(userId)))
-      throw this.memberRequired();
-    const currentVersion = this.consentVersion();
-    if (!enabled) {
-      const result = await this.setSharing(userId, false);
-      return { ...result, requiredConsentVersion: currentVersion ?? null };
-    }
-    if (!currentVersion)
-      throw new ApiError(
-        503,
-        'COMMON503',
-        '공유 동의 안내 버전이 준비되지 않았습니다.',
-      );
-    if (acceptedVersion !== currentVersion)
-      throw new ApiError(
-        400,
-        'COMMON400',
-        '현재 공유 안내에 대한 동의가 필요합니다.',
-      );
-    const result = await this.setSharing(userId, true, currentVersion);
-    return { ...result, requiredConsentVersion: currentVersion };
+    return this.repository.transaction(async (tx) => {
+      await this.repository.lockUser(tx, userId);
+      const member = await tx.familyMember.findUnique({
+        where: { userId },
+        select: sharingSelect,
+      });
+      if (!member) throw this.memberRequired();
+      if (sharingEnabled !== undefined) {
+        if (
+          textSharingEnabled !== undefined ||
+          imageSharingEnabled !== undefined
+        )
+          throw new ApiError(
+            400,
+            'COMMON400',
+            '통합 설정과 유형별 설정을 함께 보낼 수 없습니다.',
+          );
+        textSharingEnabled = imageSharingEnabled = sharingEnabled;
+      }
+      if (textSharingEnabled === undefined && imageSharingEnabled === undefined)
+        throw new ApiError(400, 'COMMON400', '변경할 공유 유형이 필요합니다.');
+
+      const currentVersion = this.consentVersion();
+      if (textSharingEnabled || imageSharingEnabled) {
+        if (!currentVersion)
+          throw new ApiError(
+            503,
+            'COMMON503',
+            '공유 동의 안내 버전이 준비되지 않았습니다.',
+          );
+        if (consentVersion !== currentVersion)
+          throw new ApiError(
+            400,
+            'COMMON400',
+            '현재 공유 안내에 대한 동의가 필요합니다.',
+          );
+      }
+
+      // A legacy ON can only acknowledge two active, current grants. Never restore withdrawn consent.
+      if (sharingEnabled === true) {
+        if (
+          !member.textSharingEnabled ||
+          !member.imageSharingEnabled ||
+          !member.textSharingConsentedAt ||
+          !member.imageSharingConsentedAt ||
+          member.textSharingConsentVersion !== currentVersion ||
+          member.imageSharingConsentVersion !== currentVersion
+        )
+          throw new ApiError(
+            400,
+            'COMMON400',
+            '앱을 업데이트하고 유형별로 공유에 동의해 주세요.',
+          );
+        return sharingResponse(member, currentVersion);
+      }
+      const now = new Date();
+      const result = await tx.familyMember.update({
+        where: { userId },
+        data: {
+          textSharingEnabled,
+          imageSharingEnabled,
+          ...(textSharingEnabled &&
+            !member.textSharingEnabled && {
+              textSharingConsentedAt: member.textSharingConsentedAt ?? now,
+              textSharingConsentVersion: currentVersion,
+            }),
+          ...(imageSharingEnabled &&
+            !member.imageSharingEnabled && {
+              imageSharingConsentedAt: member.imageSharingConsentedAt ?? now,
+              imageSharingConsentVersion: currentVersion,
+            }),
+        },
+        select: sharingSelect,
+      });
+      return sharingResponse(result, currentVersion);
+    });
   }
 
   async getSafeCode(userId: string) {
@@ -270,34 +358,6 @@ export class FamilyService {
 
   private consentVersion() {
     return this.config.get<string>('FAMILY_SHARING_CONSENT_VERSION')?.trim();
-  }
-
-  setSharing(userId: string, enabled: boolean, consentVersion?: string) {
-    return this.repository.transaction(async (tx) => {
-      await this.repository.lockUser(tx, userId);
-      const member = await tx.familyMember.findUnique({ where: { userId } });
-      if (!member) throw this.memberRequired();
-      if (enabled && !member.sharingEnabled && !consentVersion?.trim())
-        throw new ApiError(
-          400,
-          'COMMON400',
-          '검사 정보 공유 동의가 필요합니다.',
-        );
-
-      // The caller supplies the server-validated version shown during consent.
-      return tx.familyMember.update({
-        where: { userId },
-        data: {
-          sharingEnabled: enabled,
-          ...(enabled &&
-            !member.sharingEnabled && {
-              consentedAt: member.consentedAt ?? new Date(),
-              consentVersion,
-            }),
-        },
-        select: { sharingEnabled: true, consentedAt: true },
-      });
-    });
   }
 
   disconnectMember(adminId: string, memberId: string) {
