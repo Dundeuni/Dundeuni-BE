@@ -1,3 +1,4 @@
+import { GeminiOcrClient } from '../src/domains/analysis/gemini-ocr.client';
 import sharp from 'sharp';
 import { randomUUID } from 'node:crypto';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
@@ -10,19 +11,26 @@ import { PrismaService } from '../src/prisma/prisma.service';
 import { AnalysisRepository } from '../src/domains/analysis/analysis.repository';
 import { AnalysisUsageService } from '../src/domains/analysis/analysis-usage.service';
 import { IMAGE_ANALYSIS_PROVIDER } from '../src/domains/analysis/image-analysis.service';
-import { textWire } from './fixtures/text-risk';
+import {
+  signupTextTester,
+  textTestSecret,
+  textWire,
+} from './fixtures/text-risk';
 
 const dbDescribe = process.env.TEXT_AI_DB_URL ? describe : describe.skip;
 dbDescribe(
   'TEXT backend→HTTP Mock→PostgreSQL (explicit isolated DB only)',
   () => {
+    let tester: Awaited<ReturnType<typeof signupTextTester>>;
     let app: INestApplication,
       prisma: PrismaClient,
       transport: jest.SpyInstance;
+    const ocr = jest.fn().mockResolvedValue('private original OCR');
     const image = { analyze: jest.fn() };
     const usage = { reserveAiUsage: jest.fn(), releaseAiUsage: jest.fn() };
     const config = new ConfigService({
       NODE_ENV: 'development',
+      JWT_ACCESS_SECRET: textTestSecret,
       TEXT_AI_PROVIDER: 'http',
       AI_SERVICE_BASE_URL: 'http://127.0.0.1:9',
       AI_SERVICE_TOKEN: 'test-only-token',
@@ -32,7 +40,9 @@ dbDescribe(
       AI_REQUEST_TIMEOUT_MS: '1000',
     });
     const post = (text = 'TEXT AI 검증용 합성 입력입니다.', key?: string) => {
-      const r = request(app.getHttpServer()).post('/api/analysis');
+      const r = request(app.getHttpServer())
+        .post('/api/analysis')
+        .set('Authorization', tester.authorization);
       if (key) r.set('Idempotency-Key', key);
       return r.send({ type: 'TEXT', text });
     };
@@ -47,6 +57,8 @@ dbDescribe(
       const module = await Test.createTestingModule({ imports: [AppModule] })
         .overrideProvider(ConfigService)
         .useValue(config)
+        .overrideProvider(GeminiOcrClient)
+        .useValue({ extract: ocr })
         .overrideProvider(PrismaService)
         .useValue(prisma)
         .overrideProvider(IMAGE_ANALYSIS_PROVIDER)
@@ -61,8 +73,10 @@ dbDescribe(
       );
       await app.init();
       await app.listen(0, '127.0.0.1');
+      tester = await signupTextTester(app);
     });
     beforeEach(() => {
+      config.set('NODE_ENV', 'development');
       config.set('AI_REQUEST_TIMEOUT_MS', '1000');
       jest.clearAllMocks();
       transport = jest
@@ -78,24 +92,20 @@ dbDescribe(
       await prisma?.$disconnect();
     });
     it('persists explicit SCREEN_CROP via public POST with real PostgreSQL', async () => {
+      config.set('NODE_ENV', 'production');
       const bytes = await sharp({
-        create: { width: 4, height: 4, channels: 3, background: 'white' },
+        create: { width: 64, height: 64, channels: 3, background: 'white' },
       })
         .png()
         .toBuffer();
       transport.mockImplementationOnce(async (_url, init) => {
-        const form = init!.body as FormData;
-        expect(form.get('sourceType')).toBe('SCREEN_CROP');
-        return Response.json(
-          textWire(
-            String(form.get('analysisId')),
-            String(form.get('elementId')),
-            'SCREEN_CROP',
-          ),
-        );
+        const input = JSON.parse(init!.body as string);
+        expect(input.text).toBe('private original OCR');
+        return Response.json(textWire(input.analysisId, input.elementId));
       });
       const response = await request(app.getHttpServer())
         .post('/api/analysis')
+        .set('Authorization', tester.authorization)
         .field('type', 'TEXT')
         .field('sourceType', 'SCREEN_CROP')
         .attach('file', bytes, 'capture.png')
@@ -110,13 +120,83 @@ dbDescribe(
         textPreview: '',
         textResult: { sourceType: 'SCREEN_CROP', riskScore: 0.82 },
       });
+      expect(row.userId).toBe(tester.userId);
+      for (const route of ['history', 'analysis']) {
+        const detail = await request(app.getHttpServer())
+          .get('/api/' + route + '/' + row.id)
+          .set('Authorization', tester.authorization)
+          .expect(200);
+        expect(detail.body.result.textResult).toEqual(row.textResult);
+      }
+      expect(JSON.stringify(row)).not.toContain('private original OCR');
+      const repository = app.get(AnalysisRepository);
+      const stored = await repository.findActiveTextForUser(
+        row.id,
+        tester.userId,
+      );
+      expect(stored!.textResult).toEqual(response.body.result.textResult);
+      expect(
+        await repository.findActiveTextForUser(row.id, 'other-user'),
+      ).toBeNull();
+      expect(
+        await repository.findActiveTextForUser(
+          row.id,
+          tester.userId,
+          row.expiresAt,
+        ),
+      ).toBeNull();
       expect(row.modelResults).toEqual([]);
       expect(JSON.stringify(row)).not.toContain('private original echo');
       expect(image.analyze).not.toHaveBeenCalled();
     });
+    it('blocks OCR and owner history after logout and preserves the other session', async () => {
+      const separate = await signupTextTester(app);
+      const upload = async () =>
+        request(app.getHttpServer())
+          .post('/api/analysis')
+          .set('Authorization', separate.authorization)
+          .field('type', 'TEXT')
+          .field('sourceType', 'SCREEN_CROP')
+          .attach(
+            'file',
+            await sharp({
+              create: {
+                width: 64,
+                height: 64,
+                channels: 3,
+                background: 'white',
+              },
+            })
+              .png()
+              .toBuffer(),
+            'test.png',
+          );
+      const saved = await upload();
+      expect(saved.status).toBe(202);
+      const path = '/api/history/' + saved.body.result.analysisId;
+      await request(app.getHttpServer())
+        .get(path)
+        .set('Authorization', tester.authorization)
+        .expect(404);
+      await request(app.getHttpServer())
+        .post('/api/auth/logout')
+        .set('Authorization', separate.authorization)
+        .expect(200);
+      await request(app.getHttpServer())
+        .get(path)
+        .set('Authorization', separate.authorization)
+        .expect(401);
+      expect((await upload()).status).toBe(401);
+      expect(ocr).toHaveBeenCalledTimes(1);
+      expect(transport).toHaveBeenCalledTimes(1);
+      await request(app.getHttpServer())
+        .get('/api/auth/me')
+        .set('Authorization', tester.authorization)
+        .expect(200);
+    });
     it('preserves failed SCREEN_CROP source in real PostgreSQL', async () => {
       const bytes = await sharp({
-        create: { width: 4, height: 4, channels: 3, background: 'white' },
+        create: { width: 64, height: 64, channels: 3, background: 'white' },
       })
         .png()
         .toBuffer();
@@ -124,6 +204,7 @@ dbDescribe(
       transport.mockResolvedValueOnce(new Response('', { status: 503 }));
       await request(app.getHttpServer())
         .post('/api/analysis')
+        .set('Authorization', tester.authorization)
         .set('Idempotency-Key', key)
         .field('type', 'TEXT')
         .field('sourceType', 'SCREEN_CROP')
@@ -132,7 +213,7 @@ dbDescribe(
       const row = await prisma.analysis.findUniqueOrThrow({
         where: {
           userId_idempotencyKey: {
-            userId: 'development-user',
+            userId: tester.userId,
             idempotencyKey: key,
           },
         },
@@ -201,8 +282,16 @@ dbDescribe(
     });
     it('reuses completed responses without another AI call, rejects conflicting content and expired keys', async () => {
       const key = 'text-' + randomUUID();
-      const first = await post(undefined, key).expect(202);
-      const second = await post(undefined, key).expect(202);
+      const text = '검증용 문자입니다. 010-1234-5678로 연락하세요.';
+      const first = await post(text, key).expect(202);
+      const second = await post(text, key).expect(202);
+      expect(first.body.result.extractedPhoneNumbers).toEqual([
+        {
+          phoneNumber: '01012345678',
+          displayNumber: '010-1234-5678',
+          source: 'TEXT',
+        },
+      ]);
       expect(second.body).toEqual(first.body);
       expect(transport).toHaveBeenCalledTimes(1);
       await post('different TEXT content', key).expect(409);
@@ -210,7 +299,7 @@ dbDescribe(
         where: { id: first.body.result.analysisId },
         data: { expiresAt: new Date(0) },
       });
-      await post(undefined, key).expect(409);
+      await post(text, key).expect(409);
       expect(transport).toHaveBeenCalledTimes(1);
     });
     it('allows distinct keys with identical text', async () => {
@@ -234,7 +323,7 @@ dbDescribe(
       expect(transport).toHaveBeenCalledTimes(1);
       expect(
         await prisma.analysis.count({
-          where: { userId: 'development-user', idempotencyKey: key },
+          where: { userId: tester.userId, idempotencyKey: key },
         }),
       ).toBe(1);
     });
@@ -250,7 +339,7 @@ dbDescribe(
         const row = await prisma.analysis.findUniqueOrThrow({
           where: {
             userId_idempotencyKey: {
-              userId: 'development-user',
+              userId: tester.userId,
               idempotencyKey: key,
             },
           },
@@ -268,7 +357,7 @@ dbDescribe(
       const row = await prisma.analysis.findUniqueOrThrow({
         where: {
           userId_idempotencyKey: {
-            userId: 'development-user',
+            userId: tester.userId,
             idempotencyKey: key,
           },
         },
@@ -294,7 +383,7 @@ dbDescribe(
       const row = await prisma.analysis.findUniqueOrThrow({
         where: {
           userId_idempotencyKey: {
-            userId: 'development-user',
+            userId: tester.userId,
             idempotencyKey: key,
           },
         },

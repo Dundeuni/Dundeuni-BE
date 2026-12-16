@@ -1,3 +1,4 @@
+import { GeminiOcrClient } from '../src/domains/analysis/gemini-ocr.client';
 import { textWire } from './fixtures/text-risk';
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -62,6 +63,7 @@ describe('TEXT AI failure diagnostics', () => {
         repository as unknown as AnalysisRepository,
         new HttpTextAnalysisProvider(config),
         config,
+        new GeminiOcrClient(config),
       );
       await expect(
         service.create('private-user', 'private original text'),
@@ -124,13 +126,14 @@ describe('TEXT AI completion logs', () => {
         fail: jest.fn(),
       };
       const respond = async (...args: any[]) => {
-        const context = sourceType === 'TEXT' ? args[0] : args[1];
-        return textWire(context.analysisId, context.elementId, sourceType);
+        const context = args[0];
+        return textWire(context.analysisId, context.elementId, 'TEXT');
       };
       const provider = {
         analyze: jest.fn(respond),
-        analyzeImage: jest.fn(respond),
       };
+      const ocr = new GeminiOcrClient(new ConfigService());
+      jest.spyOn(ocr, 'extract').mockResolvedValue('synthetic transcription');
       const service = new TextAiWorkflowService(
         repository as unknown as AnalysisRepository,
         provider,
@@ -138,6 +141,7 @@ describe('TEXT AI completion logs', () => {
           AI_SERVICE_BASE_URL: 'https://test.invalid',
           AI_REQUEST_TIMEOUT_MS: '1000',
         }),
+        ocr,
       );
       const request =
         sourceType === 'TEXT'

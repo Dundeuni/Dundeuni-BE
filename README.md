@@ -81,7 +81,9 @@ P0은 회원가입·로그인, 사용자 프로필, 이미지·텍스트·URL �
 
 직접 입력은 application/json의 `{"type":"TEXT","sourceType":"DIRECT","text":"분석할 메시지"}`로 요청합니다. 기존 JSON의 sourceType 생략은 DIRECT로 유지합니다. 문자 캡처는 multipart/form-data의 `type=TEXT`, `sourceType=SCREEN_CROP`, `file`로 전송하세요. 일반 이미지 생성·변조 분석은 sourceType 없이 `type=IMAGE`, `file`로 요청합니다.
 
-`NODE_ENV=development`에서만 공통 RequestUserGuard가 development-user를 사용합니다. production 및 기타 환경에서는 POST에 JWT Bearer가 필요하며 sub로 저장합니다. 로그인·토큰 발급 기능은 제공하지 않습니다. 자세한 계약은 [POST TEXT/OCR](docs/API-POST-TEXT-OCR.md)을 참고하세요.
+TEXT와 문자 캡처에는 모든 환경에서 로그인한 사용자의 Bearer JWT와 활성 DB 세션이 필요합니다. `TEXT_AI_PROVIDER=http`이면 캡처의 문자를 Gemini로 추출한 후 직접 입력과 동일하게 `AI_SERVICE_BASE_URL`의 `POST /internal/v1/text-analyses`에 JSON으로 전달합니다. 이미지 분석 전용 서버의 상태 확인만으로 텍스트 API 지원을 판단할 수 없습니다.
+
+문자 캡처에는 기존 `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_TIMEOUT_MS`를 사용합니다. 이미지 요약 활성화 설정과 독립적으로 동작합니다. 일반 IMAGE 요청에는 자동 OCR을 추가하지 않습니다. [요청 형식과 데이터 보관 정책](docs/API-POST-TEXT-OCR.md)을 확인하세요.
 
 ### STRIDE와 이미지 재검사
 

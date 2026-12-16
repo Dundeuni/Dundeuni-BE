@@ -1,3 +1,4 @@
+import { emailProof } from './fixtures/email-proof';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { Test } from '@nestjs/testing';
@@ -117,9 +118,16 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
       password: 'test-password-123',
       nickname: '가족테스트',
     };
+    const emailVerificationToken = await emailProof(app, account.email);
     const {
       body: { result },
-    } = await api().post('/api/auth/signup').send(account).expect(201);
+    } = await api()
+      .post('/api/auth/signup')
+      .send({
+        ...account,
+        emailVerificationToken,
+      })
+      .expect(201);
     const token = 'Bearer ' + result.accessToken;
     await family.provisionForVerifiedPayment(result.user.id, '로그아웃 가족');
     const second = await sign(result.user.id);

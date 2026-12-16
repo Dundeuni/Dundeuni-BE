@@ -24,12 +24,17 @@ import {
   ApiBody,
   ApiHeader,
   ApiExtraModels,
+  getSchemaPath,
   ApiConsumes,
   ApiOperation,
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
 import { ApiError, ApiErrorFilter } from '../../common/http/api-error';
+import {
+  ExtractedPhoneNumberDto,
+  MAX_EXTRACTED_PHONE_NUMBERS,
+} from './phone-number-extraction.service';
 import { CreateAnalysisDto } from './analysis.dto';
 import { ImageModelsPublicResultDto } from './image-analysis-v1.dto';
 import { AnalysisService } from './analysis.service';
@@ -48,7 +53,7 @@ function errorSchema(code: string) {
   };
 }
 
-@ApiExtraModels(ImageModelsPublicResultDto)
+@ApiExtraModels(ImageModelsPublicResultDto, ExtractedPhoneNumberDto)
 @ApiTags('Analysis')
 @ApiBearerAuth()
 @Controller('analysis')
@@ -109,7 +114,7 @@ export class AnalysisController {
   @ApiOperation({
     summary: '이미지 또는 텍스트 분석 요청 생성',
     description:
-      '명시적 development 환경에서 인증 헤더가 없을 때만 development-user로 저장합니다. 그 외에는 Bearer 토큰 및 DB 세션을 검증하고 해당 사용자로 저장합니다. IMAGE는 기존 multipart/form-data이며 부분 실패 202, 전체 실패/타임아웃 503입니다. TEXT 직접 입력은 application/json, 문자 캡처 OCR은 multipart/form-data의 type=TEXT, sourceType=SCREEN_CROP, file입니다. JSON TEXT는 sourceType=DIRECT 또는 생략을 지원합니다. 기본 모드는 AI 호출 없이 QUEUED/202이며 TEXT_AI_PROVIDER=http일 때 동기 AI 처리 후 202를 유지합니다. TEXT는 trim 후 5~3,000자, 미리보기 최대 200자만 보관하며 생성 후 30일 만료입니다. 원문은 저장하지 않습니다. URL은 미지원입니다.',
+      'TEXT·OCR은 모든 환경에서 Bearer JWT 및 활성 DB 세션이 필요합니다. IMAGE는 기존 개발용 인증 정책을 따릅니다. IMAGE는 기존 multipart/form-data이며 부분 실패 202, 전체 실패/타임아웃 503입니다. TEXT 직접 입력은 application/json, 화면·업로드 이미지의 전체 또는 선택 영역 문자 검사는 multipart/form-data의 type=TEXT, sourceType=SCREEN_CROP, file입니다. Gemini가 문자만 추출하고 텍스트 AI가 피싱 위험을 판단합니다. IMAGE 모드에서는 OCR을 실행하지 않습니다. JSON TEXT는 sourceType=DIRECT 또는 생략을 지원합니다. 기본 모드는 AI 호출 없이 QUEUED/202이며 TEXT_AI_PROVIDER=http일 때 동기 AI 처리 후 202를 유지합니다. TEXT는 trim 후 5~3,000자, 미리보기 최대 200자만 보관하며 생성 후 30일 만료입니다. 원문은 저장하지 않습니다. URL은 미지원입니다.',
   })
   @ApiConsumes('multipart/form-data', 'application/json')
   @ApiHeader({
@@ -181,7 +186,7 @@ export class AnalysisController {
               type: 'object',
               nullable: true,
               description:
-                'TEXT AI HTTP 모드의 text-risk-1.0 메타데이터. 원문·OCR·자유문구를 제외. riskScore는 0..1 미보정 분류 점수이며 riskLevel/phishingScore 변환 없음.',
+                'TEXT AI HTTP 모드의 text-risk-1.0 메타데이터. 원문은 제외하며 OCR 출처는 SCREEN_CROP으로 반환합니다. riskScore는 0..1 미보정 분류 점수이며 riskLevel/phishingScore 변환 없음.',
               properties: {
                 contractVersion: { type: 'string', enum: ['text-risk-1.0'] },
                 status: { type: 'string', enum: ['COMPLETED'] },
@@ -210,9 +215,32 @@ export class AnalysisController {
                 modelName: { type: 'string' },
                 modelVersion: { type: 'string' },
                 policyVersion: { type: 'string' },
-                quality: { type: 'object', additionalProperties: true },
+                quality: {
+                  type: 'object',
+                  additionalProperties: true,
+                  properties: {
+                    ocrUsed: {
+                      type: 'boolean',
+                      description: 'BE Gemini OCR을 사용한 캡처는 true',
+                    },
+                    poorOcrConfidence: {
+                      type: 'boolean',
+                      description:
+                        '분류기 반환 값. Gemini가 계산한 신뢰도 수치가 아닙니다.',
+                    },
+                  },
+                },
+                evidence: { type: 'array', items: { type: 'string' } },
+                limitations: { type: 'array', items: { type: 'string' } },
                 processingMs: { type: 'number', minimum: 0 },
               },
+            },
+            extractedPhoneNumbers: {
+              type: 'array',
+              maxItems: MAX_EXTRACTED_PHONE_NUMBERS,
+              items: { $ref: getSchemaPath(ExtractedPhoneNumberDto) },
+              description:
+                'TEXT·OCR에서 발견 순서대로 반환하는 정규화 번호. 미검출 또는 OCR 완료 재응답은 빈 배열. 직접 TEXT 재응답은 입력에서 재추출합니다. 추출 시 APICK을 호출하지 않습니다.',
             },
             textPreview: {
               type: 'string',
@@ -229,11 +257,11 @@ export class AnalysisController {
     status: 400,
     schema: errorSchema('COMMON400'),
     description:
-      'COMMON400: 잘못된 type/file/text 또는 전송 형식, TEXT의 Idempotency-Key, AI 입력 오류(400/422)',
+      'COMMON400: 잘못된 type/file/text 또는 전송 형식, TEXT의 Idempotency-Key, OCR 미검출·4,000자 초과·이미지 규격 위반',
   })
   @ApiResponse({
     status: 401,
-    description: 'AUTH401: 토큰 또는 DB 세션 무효, 개발 환경 외 토큰 누락',
+    description: 'AUTH401: TEXT/OCR 또는 개발 환경 외 IMAGE의 토큰 누락·무효',
     schema: errorSchema('AUTH401'),
   })
   @ApiResponse({
@@ -253,7 +281,7 @@ export class AnalysisController {
   @ApiResponse({
     status: 503,
     description:
-      'ANALYSIS503: Provider 미연동, AI 서비스 인증/네트워크/타임아웃/비정상 응답/전체 모델 실패',
+      'ANALYSIS503: Provider 미연동, Gemini 설정·쿼터·응답 오류, AI 서비스 인증/네트워크/타임아웃/비정상 응답/전체 모델 실패',
   })
   @ApiResponse({ status: 500, description: 'COMMON500: DB/내부 오류' })
   create(
@@ -264,6 +292,10 @@ export class AnalysisController {
     const idempotencyKey = request.get('idempotency-key');
     const contentType = request.get('content-type');
     if (body.type === 'TEXT') {
+      // RequestUserGuard validates every supplied token. TEXT cannot use its IMAGE development fallback.
+      if (!request.headers.authorization)
+        throw new ApiError(401, 'AUTH401', 'Access Token이 필요합니다.');
+      request.res?.setHeader('Cache-Control', 'no-store');
       if (body.sourceType === 'SCREEN_CROP') {
         if (
           !file ||

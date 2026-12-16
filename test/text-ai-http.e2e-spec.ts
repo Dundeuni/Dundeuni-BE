@@ -56,33 +56,14 @@ describe('deployed TEXT/OCR HTTP contract with mocked transport', () => {
     expect(stored.limitations).toEqual(dto.limitations);
     expect(stored.limitations).not.toBe(dto.limitations);
   });
-  it('sends OCR multipart with no models/deadlineAt/schemaVersion or original filename', async () => {
+  it('rejects a legacy OCR source on the direct AI contract', () => {
     const ctx = input();
-    const transport = jest
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(
-        Response.json(textWire(ctx.analysisId, ctx.elementId, 'SCREEN_CROP')),
-      );
-    await new HttpTextAnalysisProvider(config()).analyzeImage(
-      {
-        buffer: Buffer.from('synthetic image'),
-        mimetype: 'image/png',
-      } as Express.Multer.File,
-      {
-        analysisId: ctx.analysisId,
-        elementId: ctx.elementId,
-        sourceType: 'SCREEN_CROP',
-      },
-      new AbortController().signal,
-    );
-    const form = transport.mock.calls[0][1]!.body as FormData;
-    expect([...form.keys()]).toEqual([
-      'file',
-      'analysisId',
-      'elementId',
-      'sourceType',
-    ]);
-    expect((form.get('file') as File).name).toBe('capture.png');
+    expect(() =>
+      validateTextRiskResponse(
+        textWire(ctx.analysisId, ctx.elementId, 'SCREEN_CROP'),
+        { ...ctx, sourceType: 'TEXT' },
+      ),
+    ).toThrow();
   });
   it.each([400, 401, 403, 422, 500, 503])(
     'sanitizes HTTP %i without retries',

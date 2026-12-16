@@ -936,12 +936,12 @@ phishingScore/riskLevel을 만들어 채우거나 IMAGE 점수 컬럼을 사용�
 
 HTTP 모드에서만 TEXT Idempotency-Key를 지원한다. 완료 응답 재사용, 처리 중/충돌/만료 409,
 실패는 기존 BE 오류를 재사용하며 자동 재시도는 없다.
-실제 서버 건강/계약 접속은 성공했지만 첫 분석 요청이 401이어서 성공 E2E는 아직 미검증이다.
+연동 검증에는 이미지 전용 서버와 별개로 직접 텍스트 POST를 제공하는 A.X 배포가 필요하다.
 상세 차이·테스트 구분·실행 방법은 AI-TEXT-INTEGRATION-E2E.md를 따른다.
 
-## Issue #15 최신 POST 계약
+## Issue #43 문자 캡처와 직접 입력
 
-[POST TEXT/OCR 계약](../API-POST-TEXT-OCR.md)을 참고하세요. 과거 기록의 OCR 공개 경로 미연결 설명은 당시 시점 기준이며 현재는 명시적 sourceType 계약으로 연결합니다.
+[POST TEXT/OCR 계약](../API-POST-TEXT-OCR.md)을 참고하세요. TEXT/SCREEN_CROP은 Gemini로 문자만 추출하고 직접 입력과 같은 A.X JSON API를 호출합니다. 캡처는 SCREEN_CROP, ocrUsed=true로 저장합니다. 최초 POST에서는 extractedPhoneNumbers를 반환하며 원문을 저장하지 않아 캡처 재응답에서는 빈 배열을 반환합니다.
 
 ## Issue #35 — 최초 이미지 분석 상세 화면 연동
 

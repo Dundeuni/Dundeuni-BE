@@ -1,5 +1,9 @@
+import { GeminiOcrClient } from './gemini-ocr.client';
 import { AccessTokenGuard } from '../../common/auth/access-token.guard';
-import { HistoryController, HistoryDeleteController } from './history.controller';
+import {
+  HistoryController,
+  HistoryDeleteController,
+} from './history.controller';
 import {
   PhotoSelectionController,
   PhotoSelectionGuard,
@@ -80,6 +84,7 @@ import {
     AnalysisSummaryWorker,
     GeminiSummaryClient,
     TextAiWorkflowService,
+    GeminiOcrClient,
     {
       provide: TEXT_ANALYSIS_PROVIDER,
       inject: [ConfigService],

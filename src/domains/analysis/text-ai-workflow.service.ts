@@ -1,3 +1,4 @@
+import { GeminiOcrClient } from './gemini-ocr.client';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Analysis } from '@prisma/client';
@@ -6,6 +7,10 @@ import { ApiError } from '../../common/http/api-error';
 import { AnalysisRepository } from './analysis.repository';
 import { TEXT_ANALYSIS_PROVIDER } from './http-text-analysis.provider';
 import { TextAnalysisProvider, TEXT_RETENTION_MS } from './text-analysis.input';
+import {
+  ExtractedPhoneNumberDto,
+  extractPhoneNumbers,
+} from './phone-number-extraction.service';
 import { TextAnalysisError } from './text-analysis.error';
 import {
   storedTextRiskResult,
@@ -21,6 +26,7 @@ export class TextAiWorkflowService {
     @Inject(TEXT_ANALYSIS_PROVIDER)
     private readonly provider: TextAnalysisProvider,
     private readonly config: ConfigService,
+    private readonly ocr: GeminiOcrClient,
   ) {}
 
   create(userId: string, text: string, key?: string) {
@@ -28,7 +34,6 @@ export class TextAiWorkflowService {
   }
 
   createCapture(userId: string, file: Express.Multer.File, key?: string) {
-    if (!this.provider.analyzeImage) throw new TextAnalysisError('UPSTREAM');
     return this.execute(userId, { file }, key);
   }
 
@@ -57,6 +62,8 @@ export class TextAiWorkflowService {
       'text' in input ? Array.from(input.text).slice(0, 200).join('') : '';
     const sourceType =
       'text' in input ? ('TEXT' as const) : ('SCREEN_CROP' as const);
+    const directNumbers =
+      'text' in input ? extractPhoneNumbers(input.text, 'TEXT') : [];
     const createdAt = new Date();
     let analysis: Analysis;
     try {
@@ -99,8 +106,14 @@ export class TextAiWorkflowService {
             '만료된 키입니다. 새 키를 사용해 주세요.',
           );
         if (analysis.status === 'COMPLETED' && analysis.textResult !== null)
-          return this.response(analysis);
+          return this.response(analysis, directNumbers);
         if (analysis.status === 'FAILED') {
+          if (analysis.errorCode === 'COMMON400')
+            throw new ApiError(
+              400,
+              'COMMON400',
+              '문자 영역을 다시 선택하고 새 키를 사용해 주세요.',
+            );
           const code =
             analysis.errorCode === 'ANALYSIS503' ? 'ANALYSIS503' : 'COMMON500';
           throw new ApiError(
@@ -124,10 +137,7 @@ export class TextAiWorkflowService {
       );
     }
     const startedAt = Date.now();
-    const endpoint =
-      sourceType === 'TEXT'
-        ? '/internal/v1/text-analyses'
-        : '/internal/v1/text-analyses/image';
+    const endpoint = '/internal/v1/text-analyses';
     const base = this.config.get<string>('AI_SERVICE_BASE_URL');
     const configuredUrl =
       base && URL.canParse(endpoint, base)
@@ -140,6 +150,7 @@ export class TextAiWorkflowService {
       upstreamHost: configuredUrl?.host ?? null,
       upstreamPath: configuredUrl?.pathname ?? null,
     };
+    let classifying = false;
     let responseReceived = false;
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -160,18 +171,23 @@ export class TextAiWorkflowService {
         );
       const elementId = randomUUID();
       const deadline = Date.now() + timeout;
-      this.logger.log({ event: 'TEXT_AI_CALL_STARTED', ...logContext });
-      const value = await Promise.race([
-        'text' in input
-          ? this.provider.analyze(
-              { analysisId: analysis.id, elementId, userId, text: input.text },
-              abort.signal,
-            )
-          : this.provider.analyzeImage!(
-              input.file,
-              { analysisId: analysis.id, elementId, sourceType: 'SCREEN_CROP' },
-              abort.signal,
-            ),
+      const analyze = async () => {
+        const text =
+          'text' in input
+            ? input.text
+            : await this.ocr.extract(input.file, abort.signal);
+        if (abort.signal.aborted || Date.now() >= deadline)
+          throw new TextAnalysisError('TIMEOUT');
+        classifying = true;
+        this.logger.log({ event: 'TEXT_AI_CALL_STARTED', ...logContext });
+        const value = await this.provider.analyze(
+          { analysisId: analysis.id, elementId, userId, text },
+          abort.signal,
+        );
+        return { value, text };
+      };
+      const { value, text } = await Promise.race([
+        analyze(),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
             abort.abort();
@@ -185,8 +201,23 @@ export class TextAiWorkflowService {
       const result = validateTextRiskResponse(value, {
         analysisId: analysis.id,
         elementId,
-        sourceType,
+        sourceType: 'TEXT',
       });
+      // The classifier only sees text. Preserve the actual public input origin.
+      if (sourceType === 'SCREEN_CROP') {
+        result.sourceType = sourceType;
+        result.quality.ocrUsed = true;
+        // A classifier may echo the transcription inside an explanation.
+        const withoutEcho = (values: string[]) =>
+          values.filter((value) => !value.includes(text.trim()));
+        result.evidence = withoutEcho(result.evidence);
+        result.limitations = withoutEcho(result.limitations);
+        result.quality.reasonCodes = withoutEcho(result.quality.reasonCodes);
+      }
+      const extractedPhoneNumbers =
+        sourceType === 'SCREEN_CROP' && !result.quality.poorOcrConfidence
+          ? extractPhoneNumbers(text, 'OCR')
+          : directNumbers;
       const saved = await this.repository.completeText(
         analysis.id,
         storedTextRiskResult(result),
@@ -198,18 +229,9 @@ export class TextAiWorkflowService {
         status: saved.status,
         durationMs: Date.now() - startedAt,
       });
-      return this.response(saved);
+      return this.response(saved, extractedPhoneNumbers);
     } catch (error) {
-      if (error instanceof TextAnalysisError) {
-        const endpoint =
-          sourceType === 'TEXT'
-            ? '/internal/v1/text-analyses'
-            : '/internal/v1/text-analyses/image';
-        const base = this.config.get<string>('AI_SERVICE_BASE_URL');
-        const configuredUrl =
-          base && URL.canParse(endpoint, base)
-            ? new URL(endpoint, base)
-            : undefined;
+      if (error instanceof TextAnalysisError && classifying) {
         this.logger.warn({
           event: 'TEXT_AI_CALL_FAILED',
           startedAt: new Date(startedAt).toISOString(),
@@ -219,10 +241,7 @@ export class TextAiWorkflowService {
           ngrokErrorCode: error.transport?.ngrokErrorCode ?? null,
           analysisId: analysis.id,
           sourceType,
-          endpoint:
-            sourceType === 'TEXT'
-              ? '/internal/v1/text-analyses'
-              : '/internal/v1/text-analyses/image',
+          endpoint,
           failureKind: error.failureKind,
           upstreamStatus:
             error.upstreamStatus ?? (responseReceived ? 200 : null),
@@ -250,7 +269,10 @@ export class TextAiWorkflowService {
       if (timer !== undefined) clearTimeout(timer);
     }
   }
-  private response(row: Analysis) {
+  private response(
+    row: Analysis,
+    extractedPhoneNumbers: ExtractedPhoneNumberDto[],
+  ) {
     return {
       isSuccess: true,
       code: 'ANALYSIS202',
@@ -264,6 +286,7 @@ export class TextAiWorkflowService {
         updatedAt: row.updatedAt.toISOString(),
         expiresAt: row.expiresAt.toISOString(),
         textResult: row.textResult,
+        extractedPhoneNumbers,
       },
     };
   }

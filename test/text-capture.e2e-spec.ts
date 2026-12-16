@@ -1,4 +1,7 @@
+import { ApiError } from '../src/common/http/api-error';
+import { GeminiOcrClient } from '../src/domains/analysis/gemini-ocr.client';
 import { randomUUID } from 'node:crypto';
+import { AnalysisRepository } from '../src/domains/analysis/analysis.repository';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
@@ -10,9 +13,18 @@ import { PrismaService } from '../src/prisma/prisma.service';
 import { AnalysisUsageService } from '../src/domains/analysis/analysis-usage.service';
 import { IMAGE_ANALYSIS_PROVIDER } from '../src/domains/analysis/image-analysis.service';
 import { TextAiWorkflowService } from '../src/domains/analysis/text-ai-workflow.service';
-import { textWire } from './fixtures/text-risk';
+import {
+  textWire,
+  textTestSecret,
+  textTestAuthorization,
+  textTestSession,
+  textTestUser,
+} from './fixtures/text-risk';
 
 describe('TEXT direct and screenshot→OCR public workflow', () => {
+  const transcription =
+    'private original 010-1234-5678, (02) 123-4567, +82 10 1234 5678\nhttps://example.invalid/q?a=1&b=2';
+  const ocr = jest.fn().mockResolvedValue(transcription);
   let app: INestApplication;
   let rows: Map<string, Analysis>;
   let capture: jest.SpyInstance;
@@ -21,6 +33,7 @@ describe('TEXT direct and screenshot→OCR public workflow', () => {
   const imageProvider = { analyze: jest.fn() };
   const settings: Record<string, string> = {
     NODE_ENV: 'development',
+    JWT_ACCESS_SECRET: textTestSecret,
     TEXT_AI_PROVIDER: 'http',
     AI_PROVIDER: 'unavailable',
     AI_SERVICE_BASE_URL: 'http://127.0.0.1:9',
@@ -30,6 +43,7 @@ describe('TEXT direct and screenshot→OCR public workflow', () => {
     AI_REQUEST_TIMEOUT_MS: '1000',
   };
   const db = {
+    authSession: textTestSession,
     analysis: {
       create: jest.fn(),
       update: jest.fn(),
@@ -39,13 +53,15 @@ describe('TEXT direct and screenshot→OCR public workflow', () => {
   };
   beforeAll(async () => {
     image = await sharp({
-      create: { width: 4, height: 4, channels: 3, background: 'white' },
+      create: { width: 64, height: 64, channels: 3, background: 'white' },
     })
       .png()
       .toBuffer();
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(ConfigService)
       .useValue({ get: (name: string) => settings[name] })
+      .overrideProvider(GeminiOcrClient)
+      .useValue({ extract: ocr })
       .overrideProvider(PrismaService)
       .useValue(db)
       .overrideProvider(IMAGE_ANALYSIS_PROVIDER)
@@ -65,6 +81,7 @@ describe('TEXT direct and screenshot→OCR public workflow', () => {
   beforeEach(() => {
     rows = new Map();
     jest.clearAllMocks();
+    settings.NODE_ENV = 'development';
     settings.TEXT_AI_PROVIDER = 'http';
     settings.AI_REQUEST_TIMEOUT_MS = '1000';
     db.analysis.create.mockImplementation(async ({ data }) => {
@@ -126,14 +143,6 @@ describe('TEXT direct and screenshot→OCR public workflow', () => {
         : null;
     });
     transport.mockImplementation(async (_url, options: RequestInit) => {
-      if (options.body instanceof FormData)
-        return Response.json(
-          textWire(
-            String(options.body.get('analysisId')),
-            String(options.body.get('elementId')),
-            'SCREEN_CROP',
-          ),
-        );
       const body = JSON.parse(options.body as string);
       return Response.json(textWire(body.analysisId, body.elementId));
     });
@@ -146,24 +155,102 @@ describe('TEXT direct and screenshot→OCR public workflow', () => {
   const upload = (key?: string, bytes?: Buffer, filename = 'message.png') => {
     const call = request(app.getHttpServer())
       .post('/api/analysis')
+      .set('Authorization', textTestAuthorization())
       .field('type', 'TEXT')
       .field('sourceType', 'SCREEN_CROP');
     if (key) call.set('Idempotency-Key', key);
     return call.attach('file', bytes ?? image, filename);
   };
+  it.each(['IMAGE', 'TEXT'])(
+    'blocks unauthenticated %s requests outside development before AI',
+    async (type) => {
+      settings.NODE_ENV = 'production';
+      await request(app.getHttpServer())
+        .post('/api/analysis')
+        .send({ type, text: '검증용 텍스트입니다.' })
+        .expect(401);
+      expect(transport).not.toHaveBeenCalled();
+      expect(imageProvider.analyze).not.toHaveBeenCalled();
+    },
+  );
+  it('requires JWT for direct and OCR requests in development', async () => {
+    await request(app.getHttpServer())
+      .post('/api/analysis')
+      .send({ type: 'TEXT', text: '검증용 텍스트입니다.' })
+      .expect(401);
+    await request(app.getHttpServer())
+      .post('/api/analysis')
+      .field('type', 'TEXT')
+      .field('sourceType', 'SCREEN_CROP')
+      .attach('file', image, 'capture.png')
+      .expect(401);
+    await upload().set('Authorization', 'Bearer invalid').expect(401);
+    expect(transport).not.toHaveBeenCalled();
+    expect(db.analysis.create).not.toHaveBeenCalled();
+  });
+
+  it('persists authenticated OCR metadata and retrieves it by analysisId and owner', async () => {
+    settings.NODE_ENV = 'production';
+    const response = await upload()
+      .set('Authorization', textTestAuthorization())
+      .expect(202);
+    const id = response.body.result.analysisId;
+    const repository = app.get(AnalysisRepository);
+    const saved = await repository.findActiveTextForUser(id, textTestUser);
+    expect(saved).toMatchObject({
+      id,
+      userId: textTestUser,
+      textResult: response.body.result.textResult,
+    });
+    expect(saved!.textResult).toMatchObject({
+      sourceType: 'SCREEN_CROP',
+      quality: { ocrUsed: true },
+    });
+    expect(await repository.findActiveTextForUser(id, 'bob')).toBeNull();
+    rows.get(id)!.expiresAt = new Date(0);
+    expect(await repository.findActiveTextForUser(id, textTestUser)).toBeNull();
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+  it('uses a supplied JWT subject in development instead of the shared identity', async () => {
+    const response = await upload()
+      .set('Authorization', textTestAuthorization())
+      .expect(202);
+    expect(rows.get(response.body.result.analysisId)!.userId).toBe(
+      textTestUser,
+    );
+  });
   it('sends direct text as JSON to the same text/OCR server without image inference', async () => {
     const response = await request(app.getHttpServer())
       .post('/api/analysis')
+      .set('Authorization', textTestAuthorization())
       .send({
         type: 'TEXT',
         sourceType: 'DIRECT',
-        text: '직접 입력한 합성 문자입니다.',
+        text:
+          '직접 입력한 합성 문자입니다. ' +
+          '가'.repeat(200) +
+          ' 031-123-4567 070-1234-5678',
       })
       .expect(202);
     expect(transport.mock.calls[0][0].toString()).toBe(
       'http://127.0.0.1:9/internal/v1/text-analyses',
     );
+    expect(ocr).not.toHaveBeenCalled();
     expect(response.body.result.textResult.sourceType).toBe('TEXT');
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect(response.body.result.textPreview).not.toContain('031');
+    expect(response.body.result.extractedPhoneNumbers).toEqual([
+      {
+        phoneNumber: '0311234567',
+        displayNumber: '031-123-4567',
+        source: 'TEXT',
+      },
+      {
+        phoneNumber: '07012345678',
+        displayNumber: '070-1234-5678',
+        source: 'TEXT',
+      },
+    ]);
     expect(response.body.result.textResult.evidence).toEqual([
       'private original evidence',
     ]);
@@ -175,20 +262,15 @@ describe('TEXT direct and screenshot→OCR public workflow', () => {
   it('routes explicit SCREEN_CROP through OCR and stores only metadata', async () => {
     const response = await upload().expect(202);
     const [url, options] = transport.mock.calls[0];
-    expect(url.toString()).toBe(
-      'http://127.0.0.1:9/internal/v1/text-analyses/image',
-    );
+    expect(url.toString()).toBe('http://127.0.0.1:9/internal/v1/text-analyses');
     expect(options.headers.Authorization).toBe('Bearer test-only-token');
-    expect([...options.body.keys()].sort()).toEqual([
-      'analysisId',
-      'elementId',
-      'file',
-      'sourceType',
-    ]);
-    expect(options.body.get('sourceType')).toBe('SCREEN_CROP');
-    expect(Buffer.from(await options.body.get('file').arrayBuffer())).toEqual(
-      image,
-    );
+    expect(ocr).toHaveBeenCalledTimes(1);
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(options.body)).toEqual({
+      text: transcription,
+      analysisId: response.body.result.analysisId,
+      elementId: expect.any(String),
+    });
     expect(response.body.result).toMatchObject({
       type: 'TEXT',
       status: 'COMPLETED',
@@ -197,6 +279,7 @@ describe('TEXT direct and screenshot→OCR public workflow', () => {
     });
     const detail = await request(app.getHttpServer())
       .get(`/api/history/${response.body.result.analysisId}`)
+      .set('Authorization', textTestAuthorization())
       .expect(200);
     expect(detail.body.result.textResult.evidence).toEqual([
       'private original evidence',
@@ -207,6 +290,19 @@ describe('TEXT direct and screenshot→OCR public workflow', () => {
     const stored = rows.get(response.body.result.analysisId)!;
     expect(stored.expiresAt.getTime() - stored.createdAt.getTime()).toBe(
       30 * 86400000,
+    );
+    expect(JSON.stringify(stored)).not.toContain(transcription);
+    expect(response.body.result.extractedPhoneNumbers).toEqual([
+      {
+        phoneNumber: '01012345678',
+        displayNumber: '010-1234-5678',
+        source: 'OCR',
+      },
+      { phoneNumber: '021234567', displayNumber: '02-123-4567', source: 'OCR' },
+    ]);
+    expect(response.text).not.toContain(transcription);
+    expect(JSON.stringify(stored)).not.toMatch(
+      /01012345678|010-1234-5678|extractedPhoneNumbers/,
     );
     expect(JSON.stringify(stored)).not.toContain('private original echo');
     expect(stored.textResult).not.toHaveProperty('text');
@@ -224,10 +320,88 @@ describe('TEXT direct and screenshot→OCR public workflow', () => {
       capture.mock.calls[0][1].buffer.every((byte: number) => byte === 0),
     ).toBe(true);
   });
+  it('keeps URL and phone text in the JSON request but removes OCR echoes from explanations', async () => {
+    transport.mockImplementationOnce(async (_url, options: RequestInit) => {
+      const { text, analysisId, elementId } = JSON.parse(
+        options.body as string,
+      );
+      expect(text).toBe(transcription);
+      const wire = textWire(analysisId, elementId);
+      return Response.json({
+        ...wire,
+        text,
+        evidence: ['valid signal', text],
+        limitations: ['echo ' + text],
+        quality: { ...wire.quality, reasonCodes: [text] },
+      });
+    });
+    const { body } = await upload().expect(202);
+    expect(body.result.textResult).toMatchObject({
+      evidence: ['valid signal'],
+      limitations: [],
+      quality: { reasonCodes: [] },
+    });
+    expect(JSON.stringify(rows.get(body.result.analysisId))).not.toContain(
+      'example.invalid',
+    );
+    expect(JSON.stringify(body)).not.toContain('example.invalid');
+  });
+  it('returns upstream failure without falling back to an image endpoint', async () => {
+    transport.mockResolvedValueOnce(new Response(null, { status: 404 }));
+    const res = await upload().expect(503);
+    expect(res.body.code).toBe('ANALYSIS503');
+    expect(ocr).toHaveBeenCalledTimes(1);
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(transport.mock.calls[0][0].pathname).toBe(
+      '/internal/v1/text-analyses',
+    );
+    expect([...rows.values()][0]).toMatchObject({
+      status: 'FAILED',
+      textPreview: '',
+      textResult: { sourceType: 'SCREEN_CROP' },
+    });
+  });
+  it('does not return numbers when upstream flags low confidence', async () => {
+    transport.mockImplementationOnce(async (_url, options: RequestInit) => {
+      const { analysisId, elementId } = JSON.parse(options.body as string);
+      const wire = textWire(analysisId, elementId);
+      return Response.json({
+        ...wire,
+        quality: { ...wire.quality, poorOcrConfidence: true },
+      });
+    });
+    const response = await upload().expect(202);
+    expect(response.body.result.extractedPhoneNumbers).toEqual([]);
+  });
+
+  it('accepts a full uploaded JPEG in text mode without invoking photo analysis', async () => {
+    const jpeg = await sharp(image).jpeg().toBuffer();
+    await upload(undefined, jpeg, 'photo.jpg').expect(202);
+    expect(ocr).toHaveBeenCalledTimes(1);
+    expect(imageProvider.analyze).not.toHaveBeenCalled();
+  });
+
+  it('does not classify failed OCR or replay it as a safe result', async () => {
+    ocr.mockRejectedValueOnce(new ApiError(400, 'COMMON400', '문자 미검출'));
+    await upload('blank').expect(400);
+    await upload('blank').expect(400);
+    expect(ocr).toHaveBeenCalledTimes(1);
+    expect(transport).not.toHaveBeenCalled();
+    expect([...rows.values()][0]).toMatchObject({
+      status: 'FAILED',
+      errorCode: 'COMMON400',
+    });
+  });
+
   it('replays completed screenshots without another AI call and rejects different content with same key', async () => {
     const first = await upload('capture-1').expect(202);
     const second = await upload('capture-1').expect(202);
-    expect(second.body).toEqual(first.body);
+    expect(ocr).toHaveBeenCalledTimes(1);
+    expect(first.body.result.extractedPhoneNumbers).toHaveLength(2);
+    expect(second.body).toEqual({
+      ...first.body,
+      result: { ...first.body.result, extractedPhoneNumbers: [] },
+    });
     expect(second.body.result.textResult.limitations).toEqual([
       'private original limitation',
     ]);
@@ -236,7 +410,7 @@ describe('TEXT direct and screenshot→OCR public workflow', () => {
     ]);
     expect(transport).toHaveBeenCalledTimes(1);
     const other = await sharp({
-      create: { width: 4, height: 4, channels: 3, background: 'black' },
+      create: { width: 64, height: 64, channels: 3, background: 'black' },
     })
       .png()
       .toBuffer();
@@ -247,10 +421,33 @@ describe('TEXT direct and screenshot→OCR public workflow', () => {
     await upload('same-key').expect(202);
     await request(app.getHttpServer())
       .post('/api/analysis')
+      .set('Authorization', textTestAuthorization())
       .set('Idempotency-Key', 'same-key')
       .send({ type: 'TEXT', text: '다른 유형의 입력입니다.' })
       .expect(409);
     expect(transport).toHaveBeenCalledTimes(1);
+  });
+  it('rejects undersized and oversized uploads before OCR', async () => {
+    const tiny = await sharp(image).resize(31, 32).png().toBuffer();
+    await upload(undefined, tiny).expect(400);
+    await upload(undefined, Buffer.alloc(100001)).expect(413);
+    expect(ocr).not.toHaveBeenCalled();
+    expect(db.analysis.create).not.toHaveBeenCalled();
+  });
+  it('aborts late Gemini output without calling the classifier', async () => {
+    settings.AI_REQUEST_TIMEOUT_MS = '10';
+    let finish!: (value: string) => void;
+    ocr.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await upload().expect(503);
+    finish('late transcription');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(transport).not.toHaveBeenCalled();
+    expect([...rows.values()][0].status).toBe('FAILED');
   });
   it('rejects corrupted images and wrong MIME/extension before persistence', async () => {
     await upload(undefined, Buffer.from('not an image')).expect(415);
@@ -262,10 +459,12 @@ describe('TEXT direct and screenshot→OCR public workflow', () => {
   it('rejects missing file and ambiguous multipart text', async () => {
     await request(app.getHttpServer())
       .post('/api/analysis')
+      .set('Authorization', textTestAuthorization())
       .field('type', 'TEXT')
       .expect(400);
     await request(app.getHttpServer())
       .post('/api/analysis')
+      .set('Authorization', textTestAuthorization())
       .field('type', 'TEXT')
       .field('text', '문자와 파일 동시 전송')
       .attach('file', image, 'capture.png')
@@ -289,6 +488,7 @@ describe('TEXT direct and screenshot→OCR public workflow', () => {
   ])('rejects invalid JSON source/input combination %j', async (body) => {
     await request(app.getHttpServer())
       .post('/api/analysis')
+      .set('Authorization', textTestAuthorization())
       .send(body)
       .expect(400);
     expect(db.analysis.create).not.toHaveBeenCalled();
@@ -305,6 +505,7 @@ describe('TEXT direct and screenshot→OCR public workflow', () => {
     async (type, sourceType) => {
       const call = request(app.getHttpServer())
         .post('/api/analysis')
+        .set('Authorization', textTestAuthorization())
         .field('type', type);
       if (sourceType !== undefined) call.field('sourceType', sourceType);
       await call.attach('file', image, 'capture.png').expect(400);
@@ -315,6 +516,7 @@ describe('TEXT direct and screenshot→OCR public workflow', () => {
   it('requires a file even with an explicit multipart SCREEN_CROP', async () => {
     await request(app.getHttpServer())
       .post('/api/analysis')
+      .set('Authorization', textTestAuthorization())
       .field('type', 'TEXT')
       .field('sourceType', 'SCREEN_CROP')
       .expect(400);

@@ -1,3 +1,8 @@
+import {
+  textTestAuthorization,
+  textTestSecret,
+  textTestSession,
+} from './fixtures/text-risk';
 import { configureAnalysisSwagger } from '../src/domains/analysis/analysis.swagger';
 import { randomUUID } from 'node:crypto';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
@@ -19,13 +24,17 @@ describe('TEXT analysis JSON API with real Service/Repository and mocked Prisma 
   let rows: Analysis[];
   const ai = { analyze: jest.fn() };
   const usage = { reserveAiUsage: jest.fn(), releaseAiUsage: jest.fn() };
-  const db = { analysis: { create: jest.fn(), findFirst: jest.fn() } };
+  const db = {
+    authSession: textTestSession,
+    analysis: { create: jest.fn(), findFirst: jest.fn() },
+  };
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(ConfigService)
       .useValue(
         new ConfigService({
           NODE_ENV: 'development',
+          JWT_ACCESS_SECRET: textTestSecret,
           TEXT_AI_PROVIDER: 'disabled',
           ANALYSIS_MAX_FILE_BYTES: '100000',
           ANALYSIS_RETENTION_SECONDS: '86400',
@@ -72,7 +81,25 @@ describe('TEXT analysis JSON API with real Service/Repository and mocked Prisma 
   const post = (text: unknown) =>
     request(app.getHttpServer())
       .post('/api/analysis')
+      .set('Authorization', textTestAuthorization())
       .send({ type: 'TEXT', text });
+
+  it('returns numbers on the QUEUED path without storing the extracted list', async () => {
+    const response = await post('가'.repeat(200) + ' 010-1234-5678').expect(
+      202,
+    );
+    expect(response.body.result.extractedPhoneNumbers).toEqual([
+      {
+        phoneNumber: '01012345678',
+        displayNumber: '010-1234-5678',
+        source: 'TEXT',
+      },
+    ]);
+    expect(JSON.stringify(rows)).not.toMatch(
+      /extractedPhoneNumbers|01012345678|010-1234-5678/,
+    );
+    expect(ai.analyze).not.toHaveBeenCalled();
+  });
 
   it.each([5, 3000])(
     'accepts %i characters and persists QUEUED without AI/Usage',
@@ -167,11 +194,13 @@ describe('TEXT analysis JSON API with real Service/Repository and mocked Prisma 
   it('rejects multipart TEXT and TEXT idempotency keys before persistence', async () => {
     await request(app.getHttpServer())
       .post('/api/analysis')
+      .set('Authorization', textTestAuthorization())
       .field('type', 'TEXT')
       .field('text', 'abcde')
       .expect(400);
     await request(app.getHttpServer())
       .post('/api/analysis')
+      .set('Authorization', textTestAuthorization())
       .set('Idempotency-Key', 'text-key')
       .send({ type: 'TEXT', text: 'abcde' })
       .expect(400);
@@ -205,6 +234,7 @@ describe('TEXT analysis JSON API with real Service/Repository and mocked Prisma 
         type: true,
         status: true,
         textPreview: true,
+        textResult: true,
         createdAt: true,
         updatedAt: true,
         expiresAt: true,
