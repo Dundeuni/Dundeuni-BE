@@ -1,4 +1,4 @@
-# Family API (#34)
+# Family API (#34, #41)
 
 Swagger는 `/api/docs`에서 제공한다. 모든 라우트는 `Authorization: Bearer <access token>`이 필요하다. 응답은 `{ isSuccess, code, message, result }` 형식을 사용한다.
 
@@ -9,7 +9,7 @@ Swagger는 `/api/docs`에서 제공한다. 모든 라우트는 `Authorization: B
 | GET | /api/family/members | 200 | 같은 가족의 구성원 ID, 역할, 가입 시각과 공유된 최신 검사 시각 배열 |
 | POST | /api/family/invitations | 201 | invitationId, code, expiresAt |
 | POST | /api/family/invitations/verify | 200 | 가족명, 현재/최대 인원, 남은 자리, expiresAt |
-| POST | /api/family/invitations/accept | 201 | familyId, role, sharingEnabled |
+| POST | /api/family/invitations/accept | 201 | familyId, role, textSharingEnabled, imageSharingEnabled |
 
 확인과 수락 요청은 `{"code":"DN-8842-FAM"}`이다. 코드는 24시간 동안 1회 수락할 수 있다. 검증 성공은 코드를 소비하지 않으며, 가입 직후 공유는 OFF다. 만료·폐기·사용 및 유효하지 않은 코드는 동일한 400으로 응답한다. 이미 소속된 사용자와 정원이 찬 가족의 수락은 409다. 관리자만 발급할 수 있으며 미가입자는 대시보드와 멤버 목록에서 403을 받는다. 제한 응답은 429 및 초 단위 `Retry-After`를 제공한다.
 
@@ -21,11 +21,60 @@ P0 필드명은 현재 Swagger 기준이다. Notion 계약은 권한 문제로 �
 
 | 메서드 | 경로 | 동작 |
 | --- | --- | --- |
-| GET/PATCH | /api/family/sharing-settings | 본인 공유 설정. ON 요청은 `sharingEnabled: true`와 현재 `consentVersion`을 전달 |
+| GET/PATCH | /api/family/sharing-settings | 본인의 텍스트·이미지 공유 설정. 아래 FE 계약 참고 |
 | GET/PATCH | /api/family/sync-settings | `syncMode` 조회 및 관리자 변경. 허용 값은 IMMEDIATE, HOURLY, DAILY |
 | GET/PATCH | /api/family/notification-settings | 본인의 Danger/Caution/SOS 수신 설정. PATCH는 세 Boolean을 함께 저장 |
 
-공유 안내 게시 후 `FAMILY_SHARING_CONSENT_VERSION`을 같은 버전으로 설정한다. 공유 ON은 이 값과 일치하는 동의를 요구하고 최초 동의 시각을 기록한다. 알림 세 항목의 기본값은 false다.
+### FE 연동 계약 (#41)
+
+`GET /api/family/sharing-settings`는 본인의 현재 설정을 반환한다. `PATCH`도 같은 형식으로 저장 후 전체 설정을 반환한다. 두 요청 모두 Bearer JWT가 필요하며 사용자 ID를 받지 않는다. 방장도 타인의 설정을 변경할 수 없다.
+
+| 필드 | 타입 | 기본값 및 용도 |
+| --- | --- | --- |
+| textSharingEnabled | boolean | false. 텍스트 공유, PATCH 가능 |
+| imageSharingEnabled | boolean | false. 이미지 공유, PATCH 가능 |
+| textSharingConsentedAt | ISO 8601 UTC 문자열 또는 null | null. 텍스트 최초 동의 시각 |
+| imageSharingConsentedAt | ISO 8601 UTC 문자열 또는 null | null. 이미지 최초 동의 시각 |
+| requiredConsentVersion | 문자열 또는 null | 서버의 현재 안내 버전. 미설정 시 null |
+| consentVersion | 문자열, 최대 100자 | PATCH 전용. 하나라도 true로 보낼 때 필수 |
+
+FE는 변경한 토글만 보내고 응답의 두 Boolean으로 화면을 갱신한다. ON 전 해당 유형의 공유 범위, 대상, 철회 방법을 안내하고 동의한 안내의 버전을 보낸다. 예를 들어 텍스트만 켜려면 다음과 같이 요청한다.
+
+```http
+PATCH /api/family/sharing-settings
+Authorization: Bearer <access token>
+Content-Type: application/json
+
+{"textSharingEnabled":true,"consentVersion":"family-v2"}
+```
+
+이미지가 OFF였을 때의 성공 응답 예시
+
+```json
+{
+  "isSuccess": true,
+  "code": "FAMILY200",
+  "message": "요청이 처리되었습니다.",
+  "result": {
+    "textSharingEnabled": true,
+    "imageSharingEnabled": false,
+    "textSharingConsentedAt": "2026-12-16T00:00:00.000Z",
+    "imageSharingConsentedAt": null,
+    "requiredConsentVersion": "family-v2"
+  }
+}
+```
+
+- 이미지로 전환하려면 `{"textSharingEnabled":false,"imageSharingEnabled":true,"consentVersion":"family-v2"}`를 보낸다. 이미지 철회는 `{"imageSharingEnabled":false}`만 보낸다. 생략한 유형은 유지한다.
+- 토글 누락, 구형 `sharingEnabled` 단독 요청, null, 잘못된 타입, ON 버전 누락·불일치는 400이다. JWT 오류는 401, 미가입은 403이다. 안내 게시 후 `FAMILY_SHARING_CONSENT_VERSION`을 설정한다. 미설정 시 ON은 503이며 OFF는 가능하다.
+- `sharingEnabled`와 `consentedAt`은 유형별 필드로 교체됐다. 초대 수락 응답도 두 Boolean을 반환한다. 구버전 클라이언트와 호환되지 않으므로 FE와 배포 시점을 맞춘다.
+- migration은 기존 통합 동의와 시각·버전을 삭제하며 기존·신규 가입자 모두 OFF에서 시작한다. 가족 연결, 검사 기록, 알림 설정은 유지한다. `family_members`에 유형별 최초 시각과 마지막 활성화 당시 안내 버전(`textSharingConsentVersion`, `imageSharingConsentVersion`)을 독립 저장한다. 철회 후에도 시각은 남으므로 ON 여부는 Boolean으로만 판단한다.
+
+### 가족 조회 및 알림
+
+두 토글이 OFF이면 검사 시각·단계·보호 상태는 모두 null이다. 하나만 ON이면 해당 유형만, 둘 다 ON이면 두 유형 중 가장 최근 결과를 표시한다. URL, 미분류 검사, 이미지 결과가 섞인 TEXT는 제외한다. 이 브랜치의 검사 생성 API는 IMAGE만 지원한다. #33의 `textResult` 열이 있으면 TEXT 중 `sourceType=TEXT`만 허용하며 화면 캡처(SCREEN_CROP)와 출처 불명은 제외한다. 철회 즉시 다음 조회부터 기존·신규 기록을 숨긴다. 본인 검사 기록에는 영향을 주지 않는다.
+
+알림 수신 토글 세 개의 기본값은 false다. FCM 연동 시 발송 직전에 동일 가족 소속, 발신자의 해당 검사 공유 가능 여부, 수신자의 해당 알림 설정을 다시 확인한다. Danger는 동기화 주기와 무관하게 즉시 처리하고 SOS에는 검사 공유 조건을 적용하지 않는다. 현재 발송기는 없다.
 
 가족 조회는 현재 가족 소속, 공유 설정, 완료 상태 및 보관 기간을 매 요청에서 검사한다. `recentAnalysisAt`, `recentRiskLevel`, `protectionStatus`는 해당되는 검사만 반환한다. 위험 단계는 `SAFE`, `CAUTION`, `DANGER`만 허용하며, 알 수 없는 값은 null이다. 명시적인 SAFE만 PROTECTED로 표시한다. 원본 검사 자료, 공급자 원문, 점수, 상세 이유는 응답에 포함되지 않는다.
 

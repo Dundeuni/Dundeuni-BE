@@ -52,6 +52,7 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
   });
 
   beforeEach(() => {
+    process.env.FAMILY_SHARING_CONSENT_VERSION = 'test-v1';
     process.env.FAMILY_INVITATION_SECRET = randomUUID();
   });
 
@@ -185,7 +186,8 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
     expect(attempts.find(({ status }) => status === 201)?.body.result).toEqual({
       familyId: group.id,
       role: 'MEMBER',
-      sharingEnabled: false,
+      textSharingEnabled: false,
+      imageSharingEnabled: false,
     });
     const winner = attempts[0].status === 201 ? applicant : other;
     await api()
@@ -249,28 +251,174 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
         .expect(200)
         .expect(({ body }) =>
           expect(body.result).toEqual({
-            sharingEnabled: false,
-            consentedAt: null,
+            textSharingEnabled: false,
+            imageSharingEnabled: false,
+            textSharingConsentedAt: null,
+            imageSharingConsentedAt: null,
             requiredConsentVersion: 'family-test-v1',
           }),
         );
-      await update({ sharingEnabled: true, consentVersion: 'old' }).expect(400);
+      await api().get(path).expect(401);
+      await api().patch(path).send({ textSharingEnabled: false }).expect(401);
+      const outsider = sign(randomUUID());
+      await api().get(path).set('Authorization', outsider).expect(403);
+      await api()
+        .patch(path)
+        .set('Authorization', outsider)
+        .send({ imageSharingEnabled: false })
+        .expect(403);
+      for (const body of [
+        {},
+        { sharingEnabled: true },
+        { textSharingEnabled: null, imageSharingEnabled: false },
+        { imageSharingEnabled: 'false' },
+        { textSharingEnabled: true },
+        { imageSharingEnabled: false, consentVersion: null },
+      ])
+        await update(body).expect(400);
+      await update({ textSharingEnabled: true, consentVersion: 'old' }).expect(
+        400,
+      );
       const enabled = await update({
-        sharingEnabled: true,
+        textSharingEnabled: true,
         consentVersion: 'family-test-v1',
       }).expect(200);
-      expect(enabled.body.result.consentedAt).toEqual(expect.any(String));
-      await update({ sharingEnabled: false })
+      expect(enabled.body.result.textSharingConsentedAt).toEqual(
+        expect.any(String),
+      );
+      await update({ textSharingEnabled: false, imageSharingEnabled: false })
         .expect(200)
         .expect(({ body }) =>
           expect(body.result).toMatchObject({
-            sharingEnabled: false,
-            consentedAt: enabled.body.result.consentedAt,
+            textSharingEnabled: false,
+            imageSharingEnabled: false,
+            textSharingConsentedAt: enabled.body.result.textSharingConsentedAt,
           }),
         );
     } finally {
       delete process.env.FAMILY_SHARING_CONSENT_VERSION;
     }
+  });
+
+  it('filters both family views before selecting the latest record and revokes each scope immediately', async () => {
+    const admin = randomUUID();
+    const userId = randomUUID();
+    await family.provisionForVerifiedPayment(admin, '유형별 공유');
+    const { code } = await family.issueInvitation(admin);
+    await family.acceptInvitation(userId, randomUUID(), code);
+    const path = '/api/family/sharing-settings';
+    const consentVersion = 'test-v1';
+    await api()
+      .patch(path)
+      .set('Authorization', sign(admin))
+      .send({
+        userId,
+        memberId: userId,
+        textSharingEnabled: true,
+        consentVersion,
+      })
+      .expect(200);
+    expect(await family.getSharingSettings(userId)).toMatchObject({
+      textSharingEnabled: false,
+      imageSharingEnabled: false,
+    });
+
+    const now = Date.now();
+    const common = {
+      userId,
+      status: 'COMPLETED' as const,
+      requestHash: 'private',
+      expiresAt: new Date(now + 60000),
+    };
+    const text = new Date(now - 5000);
+    const image = new Date(now - 4000);
+    await prisma.analysis.createMany({
+      data: [
+        { ...common, type: 'TEXT', completedAt: text, aiRiskLevel: 'SAFE' },
+        {
+          ...common,
+          type: 'IMAGE',
+          completedAt: image,
+          aiRiskLevel: 'CAUTION',
+        },
+        {
+          ...common,
+          type: 'TEXT',
+          imageResultStatus: 'COMPLETED',
+          completedAt: new Date(now - 3000),
+          aiRiskLevel: 'DANGER',
+        },
+        {
+          ...common,
+          type: 'URL',
+          completedAt: new Date(now - 2000),
+          aiRiskLevel: 'DANGER',
+        },
+      ],
+    });
+    const check = async (at: Date | null, risk: string | null) => {
+      for (const route of ['members', 'dashboard']) {
+        const { body } = await api()
+          .get('/api/family/' + route)
+          .set('Authorization', sign(admin))
+          .expect(200);
+        const members = route === 'members' ? body.result : body.result.members;
+        expect(members[1]).toMatchObject({
+          memberId: userId,
+          recentAnalysisAt: at?.toISOString() ?? null,
+          recentRiskLevel: risk,
+          protectionStatus: risk === 'SAFE' ? 'PROTECTED' : risk,
+        });
+      }
+    };
+    const patch = (data: object) =>
+      api()
+        .patch(path)
+        .set('Authorization', sign(userId))
+        .send(data)
+        .expect(200);
+    await check(null, null);
+    const first = await patch({ textSharingEnabled: true, consentVersion });
+    await check(text, 'SAFE');
+    process.env.FAMILY_SHARING_CONSENT_VERSION = 'test-v2';
+    const both = await patch({
+      imageSharingEnabled: true,
+      consentVersion: 'test-v2',
+    });
+    expect(both.body.result).toMatchObject({
+      textSharingEnabled: true,
+      imageSharingEnabled: true,
+      textSharingConsentedAt: first.body.result.textSharingConsentedAt,
+      imageSharingConsentedAt: expect.any(String),
+    });
+    expect(
+      await prisma.familyMember.findUnique({ where: { userId } }),
+    ).toMatchObject({
+      textSharingConsentVersion: consentVersion,
+      imageSharingConsentVersion: 'test-v2',
+    });
+    await check(image, 'CAUTION');
+    await patch({ textSharingEnabled: false });
+    await prisma.analysis.create({
+      data: {
+        ...common,
+        type: 'TEXT',
+        completedAt: new Date(now - 1000),
+        aiRiskLevel: 'DANGER',
+      },
+    });
+    await check(image, 'CAUTION');
+    await patch({ imageSharingEnabled: false });
+    await prisma.analysis.create({
+      data: {
+        ...common,
+        type: 'IMAGE',
+        completedAt: new Date(now),
+        aiRiskLevel: 'DANGER',
+      },
+    });
+    await check(null, null);
+    expect(await prisma.analysis.count({ where: { userId } })).toBe(6);
   });
 
   it('returns only the latest unexpired shared completion time and hides it immediately on opt-out', async () => {
@@ -311,7 +459,10 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
     await list()
       .expect(200)
       .expect(({ body }) => expect(body.result[1].recentAnalysisAt).toBeNull());
-    await family.setSharing(memberId, true, 'test-v1');
+    await family.updateSharingSettings(memberId, {
+      imageSharingEnabled: true,
+      consentVersion: 'test-v1',
+    });
     await list()
       .expect(200)
       .expect(({ body }) =>
@@ -324,7 +475,9 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
           protectionStatus: 'CAUTION',
         }),
       );
-    await family.setSharing(memberId, false);
+    await family.updateSharingSettings(memberId, {
+      imageSharingEnabled: false,
+    });
     await list()
       .expect(200)
       .expect(({ body }) => expect(body.result[1].recentAnalysisAt).toBeNull());
@@ -488,7 +641,10 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
   it('applies hourly and KST daily visibility cutoffs and masks unrecognized provider values', async () => {
     const ownerId = randomUUID();
     await family.provisionForVerifiedPayment(ownerId, '예약 공개');
-    await family.setSharing(ownerId, true, 'test-v1');
+    await family.updateSharingSettings(ownerId, {
+      imageSharingEnabled: true,
+      consentVersion: 'test-v1',
+    });
     process.env.FAMILY_DAILY_SYNC_HOUR_KST = '20';
     try {
       const expiry = new Date(Date.now() + 86_400_000);
@@ -565,7 +721,9 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
       await list()
         .expect(200)
         .expect(({ body }) => expect(body.result[0]).toMatchObject(expected));
-      await family.setSharing(ownerId, false);
+      await family.updateSharingSettings(ownerId, {
+        imageSharingEnabled: false,
+      });
       await list()
         .expect(200)
         .expect(({ body }) =>

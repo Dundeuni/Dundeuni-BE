@@ -11,8 +11,16 @@ import { createHmac, randomBytes, randomInt, scrypt } from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 import { ApiError } from '../../common/http/api-error';
 import { FamilyReauthentication } from './family-reauthentication';
+import type { UpdateSharingSettingsDto } from './family.dto';
 import { FamilyRepository } from './family.repository';
 import { familySyncCutoffs } from './family-sync';
+
+const sharingSelect = {
+  textSharingEnabled: true,
+  imageSharingEnabled: true,
+  textSharingConsentedAt: true,
+  imageSharingConsentedAt: true,
+} as const;
 
 const INVITATION_TTL = 24 * 60 * 60 * 1000;
 const ATTEMPT_WINDOW = 10 * 60 * 1000;
@@ -103,7 +111,7 @@ export class FamilyService {
     return this.repository.transaction(async (tx) => {
       const member = await tx.familyMember.findUnique({
         where: { userId },
-        select: { sharingEnabled: true, consentedAt: true },
+        select: sharingSelect,
       });
       if (!member) throw this.memberRequired();
       return {
@@ -113,32 +121,61 @@ export class FamilyService {
     });
   }
 
-  async updateSharingSettings(
+  updateSharingSettings(
     userId: string,
-    enabled: boolean,
-    acceptedVersion?: string,
+    {
+      textSharingEnabled,
+      imageSharingEnabled,
+      consentVersion,
+    }: UpdateSharingSettingsDto,
   ) {
-    if (!(await this.repository.membership(userId)))
-      throw this.memberRequired();
-    const currentVersion = this.consentVersion();
-    if (!enabled) {
-      const result = await this.setSharing(userId, false);
+    return this.repository.transaction(async (tx) => {
+      await this.repository.lockUser(tx, userId);
+      const member = await tx.familyMember.findUnique({
+        where: { userId },
+        select: sharingSelect,
+      });
+      if (!member) throw this.memberRequired();
+      if (textSharingEnabled === undefined && imageSharingEnabled === undefined)
+        throw new ApiError(400, 'COMMON400', '변경할 공유 유형이 필요합니다.');
+
+      const currentVersion = this.consentVersion();
+      if (textSharingEnabled || imageSharingEnabled) {
+        if (!currentVersion)
+          throw new ApiError(
+            503,
+            'COMMON503',
+            '공유 동의 안내 버전이 준비되지 않았습니다.',
+          );
+        if (consentVersion !== currentVersion)
+          throw new ApiError(
+            400,
+            'COMMON400',
+            '현재 공유 안내에 대한 동의가 필요합니다.',
+          );
+      }
+
+      const now = new Date();
+      const result = await tx.familyMember.update({
+        where: { userId },
+        data: {
+          textSharingEnabled,
+          imageSharingEnabled,
+          ...(textSharingEnabled &&
+            !member.textSharingEnabled && {
+              textSharingConsentedAt: member.textSharingConsentedAt ?? now,
+              textSharingConsentVersion: currentVersion,
+            }),
+          ...(imageSharingEnabled &&
+            !member.imageSharingEnabled && {
+              imageSharingConsentedAt: member.imageSharingConsentedAt ?? now,
+              imageSharingConsentVersion: currentVersion,
+            }),
+        },
+        select: sharingSelect,
+      });
       return { ...result, requiredConsentVersion: currentVersion ?? null };
-    }
-    if (!currentVersion)
-      throw new ApiError(
-        503,
-        'COMMON503',
-        '공유 동의 안내 버전이 준비되지 않았습니다.',
-      );
-    if (acceptedVersion !== currentVersion)
-      throw new ApiError(
-        400,
-        'COMMON400',
-        '현재 공유 안내에 대한 동의가 필요합니다.',
-      );
-    const result = await this.setSharing(userId, true, currentVersion);
-    return { ...result, requiredConsentVersion: currentVersion };
+    });
   }
 
   async getSafeCode(userId: string) {
@@ -270,34 +307,6 @@ export class FamilyService {
 
   private consentVersion() {
     return this.config.get<string>('FAMILY_SHARING_CONSENT_VERSION')?.trim();
-  }
-
-  setSharing(userId: string, enabled: boolean, consentVersion?: string) {
-    return this.repository.transaction(async (tx) => {
-      await this.repository.lockUser(tx, userId);
-      const member = await tx.familyMember.findUnique({ where: { userId } });
-      if (!member) throw this.memberRequired();
-      if (enabled && !member.sharingEnabled && !consentVersion?.trim())
-        throw new ApiError(
-          400,
-          'COMMON400',
-          '검사 정보 공유 동의가 필요합니다.',
-        );
-
-      // The caller supplies the server-validated version shown during consent.
-      return tx.familyMember.update({
-        where: { userId },
-        data: {
-          sharingEnabled: enabled,
-          ...(enabled &&
-            !member.sharingEnabled && {
-              consentedAt: member.consentedAt ?? new Date(),
-              consentVersion,
-            }),
-        },
-        select: { sharingEnabled: true, consentedAt: true },
-      });
-    });
   }
 
   disconnectMember(adminId: string, memberId: string) {

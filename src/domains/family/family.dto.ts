@@ -53,7 +53,7 @@ export class FamilyMemberDto {
     format: 'date-time',
     nullable: true,
     description:
-      '동기화 기준 시각에 공개 가능한 보관 기간 내 최신 완료 검사 시각',
+      '동의한 유형 중 동기화 및 보관 조건을 만족하는 최신 완료 검사 시각',
   })
   recentAnalysisAt!: Date | null;
 
@@ -88,40 +88,52 @@ export class VerifiedInvitationDto extends FamilyCapacityDto {
   expiresAt!: Date;
 }
 
-export class JoinedFamilyDto {
+class SharingFlagsDto {
+  @ApiProperty({ default: false })
+  textSharingEnabled!: boolean;
+
+  @ApiProperty({ default: false })
+  imageSharingEnabled!: boolean;
+}
+
+export class JoinedFamilyDto extends SharingFlagsDto {
   @ApiProperty({ format: 'uuid' })
   familyId!: string;
 
   @ApiProperty({ enum: FamilyRole, example: 'MEMBER' })
   role!: FamilyRole;
-
-  @ApiProperty({ example: false })
-  sharingEnabled!: boolean;
 }
 
 export class UpdateSharingSettingsDto {
-  @ApiProperty()
+  @ApiProperty({ required: false, example: true })
+  @ValidateIf((_, value) => value !== undefined)
   @IsBoolean()
-  sharingEnabled!: boolean;
+  textSharingEnabled?: boolean;
+
+  @ApiProperty({ required: false, example: false })
+  @ValidateIf((_, value) => value !== undefined)
+  @IsBoolean()
+  imageSharingEnabled?: boolean;
 
   @ApiProperty({
     required: false,
-    description: '공유 ON 요청에 필요한 현재 안내 동의 버전',
+    example: 'family-v2',
+    description: '하나라도 true이면 GET에서 받은 requiredConsentVersion 필수',
   })
-  @ValidateIf((dto: UpdateSharingSettingsDto) => dto.sharingEnabled)
+  @ValidateIf((_, value) => value !== undefined)
   @IsString()
   @MaxLength(100)
   consentVersion?: string;
 }
 
-export class SharingSettingsDto {
-  @ApiProperty()
-  sharingEnabled!: boolean;
+export class SharingSettingsDto extends SharingFlagsDto {
+  @ApiProperty({ type: String, format: 'date-time', nullable: true })
+  textSharingConsentedAt!: Date | null;
 
   @ApiProperty({ type: String, format: 'date-time', nullable: true })
-  consentedAt!: Date | null;
+  imageSharingConsentedAt!: Date | null;
 
-  @ApiProperty({ type: String, nullable: true })
+  @ApiProperty({ type: String, nullable: true, example: 'family-v2' })
   requiredConsentVersion!: string | null;
 }
 
