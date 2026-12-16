@@ -2,12 +2,17 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createTransport } from 'nodemailer';
 import { ApiError } from '../../common/http/api-error';
+import { EmailVerificationPurpose } from '@prisma/client';
 
 @Injectable()
 export class AuthMailService {
   constructor(private readonly config: ConfigService) {}
 
-  async sendCode(email: string, code: string) {
+  async sendCode(
+    email: string,
+    code: string,
+    purpose: EmailVerificationPurpose = EmailVerificationPurpose.SIGNUP,
+  ) {
     const host = this.config.get<string>('SMTP_HOST');
     const from = this.config.get<string>('SMTP_FROM');
     const port = Number(this.config.get<string>('SMTP_PORT') ?? '587');
@@ -39,11 +44,15 @@ export class AuthMailService {
       debug: false,
     });
     try {
+      const action =
+        purpose === EmailVerificationPurpose.PASSWORD_RESET
+          ? '비밀번호 재설정'
+          : '회원가입';
       const result = await transport.sendMail({
         from,
         to: email,
-        subject: '[든든이] 이메일 인증번호',
-        text: `든든이 이메일 인증번호는 ${code}입니다.\n5분 이내에 입력해 주세요. 본인이 요청하지 않았다면 이 메일을 무시해 주세요.`,
+        subject: `[든든이] ${action} 이메일 인증번호`,
+        text: `든든이 ${action} 인증번호는 ${code}입니다.\n3분 이내에 입력해 주세요. 본인이 요청하지 않았다면 이 메일을 무시해 주세요.`,
       });
       if (!result.accepted.length || result.rejected.length)
         throw new Error('Recipient rejected');

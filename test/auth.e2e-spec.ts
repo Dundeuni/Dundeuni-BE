@@ -187,6 +187,9 @@ describe('Local authentication HTTP contract', () => {
     { email: 'bad' },
     { email: 'x'.repeat(250) + '@example.com' },
     { password: 'short' },
+    { password: 'Abc123!x' + 'x'.repeat(13) },
+    { password: 'no-numbers!' },
+    { password: 'NoSymbols123' },
     { password: 'x'.repeat(129) },
     { password: 1234567890 },
     { nickname: ' ' },
@@ -207,6 +210,14 @@ describe('Local authentication HTTP contract', () => {
       .expect(401);
     await post('login')
       .send({ email: account.email, password: ' password-123 ' })
+      .expect(200);
+  });
+  it('accepts an eight-character new password', async () => {
+    await post('signup')
+      .send({ ...account, password: 'Abc123!x' })
+      .expect(201);
+    await post('login')
+      .send({ email: account.email, password: 'Abc123!x' })
       .expect(200);
   });
   it('logs in an existing account with case-insensitive email', async () => {

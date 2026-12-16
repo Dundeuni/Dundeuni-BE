@@ -48,7 +48,7 @@ npm run start:dev
 - Swagger: `http://localhost:3000/api/docs`
 
 Auth와 Analysis의 Prisma schema와 migration이 포함되어 있습니다.
-이메일 인증번호 발송·확인, 회원가입·로그인·토큰 갱신·로그아웃·내 정보 조회는 [Auth/User API](docs/api/auth-user.md)를 참고하세요.
+회원가입·비밀번호 재설정용 이메일 인증번호 발송·확인, 회원가입·로그인·토큰 갱신·로그아웃·내 정보 조회는 [Auth/User API](docs/api/auth-user.md)를 참고하세요.
 로컬 DB는 127.0.0.1:55432이며 setup은 다른 DB를 변경하지 않습니다.
 
 - 이미지 분석 요청: `POST /api/analysis` (Bearer 인증 필수, multipart IMAGE/file)

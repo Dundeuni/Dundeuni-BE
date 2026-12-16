@@ -11,6 +11,7 @@ import {
   hashRefreshToken,
 } from './auth-token.service';
 import { LoginDto, SignupDto, TokenResultDto } from './auth.dto';
+import { ResetPasswordDto } from './reset-password.dto';
 
 @Injectable()
 export class AuthService {
@@ -73,6 +74,7 @@ export class AuthService {
       sessionId,
       hashRefreshToken(refreshToken),
       expiresAt,
+      user.passwordHash,
     );
     return this.result(user, accessToken, refreshToken, expiresAt);
   }
@@ -104,6 +106,30 @@ export class AuthService {
       accessToken,
       refreshToken,
       session.expiresAt,
+    );
+  }
+  async resetPassword(dto: ResetPasswordDto) {
+    const proofHash = hashRefreshToken(dto.emailVerificationToken);
+    const user = await this.repository.findPasswordResetUser(
+      dto.email,
+      proofHash,
+    );
+    if (!user)
+      throw new ApiError(
+        400,
+        'AUTH400',
+        '비밀번호 재설정을 위한 이메일 인증이 필요합니다.',
+      );
+    if (await this.passwords.verify(dto.newPassword, user.passwordHash))
+      throw new ApiError(
+        400,
+        'AUTH400',
+        '이전과 다른 새로운 비밀번호를 입력해 주세요.',
+      );
+    await this.repository.resetPassword(
+      user,
+      proofHash,
+      await this.passwords.hash(dto.newPassword),
     );
   }
   async logout(userId: string, sessionId: string) {

@@ -4,10 +4,12 @@ import {
   hashRefreshToken,
   AuthTokenService,
 } from '../src/domains/auth/auth-token.service';
+import { PasswordService } from '../src/domains/auth/password.service';
+import { AuthRateLimitGuard } from '../src/domains/auth/auth-rate-limit.guard';
 import { AuthRepository } from '../src/domains/auth/auth.repository';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, EmailVerificationPurpose } from '@prisma/client';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -29,7 +31,7 @@ dbDescribe('Local auth with real PostgreSQL (isolated database)', () => {
   const database = `auth_test_${randomUUID().replaceAll('-', '')}`;
   const account = {
     email: 'db@example.com',
-    password: 'database-password-123',
+    password: 'Db-password-123!',
     nickname: 'DB테스트',
   };
   const delivered = new Map<string, string>();
@@ -67,6 +69,8 @@ dbDescribe('Local auth with real PostgreSQL (isolated database)', () => {
     );
     db = new PrismaClient({ datasourceUrl: url.toString() });
     const module = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideGuard(AuthRateLimitGuard)
+      .useValue({ canActivate: () => true })
       .overrideProvider(AuthMailService)
       .useValue({
         sendCode: async (email: string, code: string) => {
@@ -113,10 +117,13 @@ dbDescribe('Local auth with real PostgreSQL (isolated database)', () => {
   });
   const post = (route: string) =>
     request(app.getHttpServer()).post(`/api/auth/${route}`);
-  const emailProof = async (email: string) => {
-    await post('email/send-code').send({ email }).expect(200);
+  const emailProof = async (
+    email: string,
+    purpose: EmailVerificationPurpose = EmailVerificationPurpose.SIGNUP,
+  ) => {
+    await post('email/send-code').send({ email, purpose }).expect(200);
     const res = await post('email/verify-code')
-      .send({ email, code: delivered.get(email.toLowerCase()) })
+      .send({ email, purpose, code: delivered.get(email.toLowerCase()) })
       .expect(200);
     return res.body.result.emailVerificationToken as string;
   };
@@ -415,7 +422,7 @@ dbDescribe('Local auth with real PostgreSQL (isolated database)', () => {
     const sent = await post('email/send-code')
       .send({ email: ' DELIVERY@EXAMPLE.COM ' })
       .expect(200);
-    expect(sent.body.result).toEqual({ expiresIn: 300, resendAfter: 60 });
+    expect(sent.body.result).toEqual({ expiresIn: 180, resendAfter: 60 });
     const code = delivered.get(email)!;
     expect(code).toMatch(/^[0-9]{6}$/);
     const row = await db.emailVerification.findUniqueOrThrow({
@@ -498,5 +505,189 @@ dbDescribe('Local auth with real PostgreSQL (isolated database)', () => {
       data: { sendCount: 5 },
     });
     await post('email/send-code').send({ email }).expect(429);
+  });
+  const resetUser = async () => {
+    const email = `reset-${randomUUID()}@example.com`;
+    const password = 'Before123!';
+    const user = await db.user.create({
+      data: {
+        email,
+        nickname: '재설정',
+        passwordHash: await app.get(PasswordService).hash(password),
+      },
+    });
+    return { email, password, user };
+  };
+  const resetProof = (email: string) =>
+    emailProof(email, EmailVerificationPurpose.PASSWORD_RESET);
+  const resetBody = (email: string, token: string, password = 'After123!') => ({
+    email,
+    emailVerificationToken: token,
+    newPassword: password,
+    confirmPassword: password,
+  });
+  it('resets a password once and revokes every device while keeping other users signed in', async () => {
+    const owner = await resetUser();
+    const other = await resetUser();
+    const signIn = async (who: typeof owner) =>
+      (await post('login').send(who).expect(200)).body.result;
+    const a = await signIn(owner);
+    const b = await signIn(owner);
+    const c = await signIn(other);
+    const token = await resetProof(owner.email);
+    const changed = await post('password/reset')
+      .send(resetBody(owner.email, token))
+      .expect(200);
+    expect(changed.body.result).toBeNull();
+    expect(
+      await db.authSession.count({
+        where: { userId: owner.user.id, revokedAt: null },
+      }),
+    ).toBe(0);
+    for (const session of [a, b]) {
+      await request(app.getHttpServer())
+        .get('/api/auth/me')
+        .set('Authorization', `Bearer ${session.accessToken}`)
+        .expect(401);
+      await post('refresh')
+        .send({ refreshToken: session.refreshToken })
+        .expect(401);
+    }
+    await request(app.getHttpServer())
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${c.accessToken}`)
+      .expect(200);
+    await post('login')
+      .send({ email: owner.email, password: owner.password })
+      .expect(401);
+    await post('login')
+      .send({ email: owner.email, password: 'After123!' })
+      .expect(200);
+    await post('password/reset')
+      .send(resetBody(owner.email, token, 'Another123!'))
+      .expect(400);
+  });
+  it('rejects the previous password and enforces confirmation and the new password policy', async () => {
+    const owner = await resetUser();
+    const token = await resetProof(owner.email);
+    await post('password/reset')
+      .send(resetBody(owner.email, token, owner.password))
+      .expect(400);
+    for (const password of [
+      'Abc12!x',
+      'Abc123!' + 'x'.repeat(14),
+      'abcdefgh!',
+      '12345678!',
+      'Abc12345',
+    ]) {
+      await post('password/reset')
+        .send(resetBody(owner.email, token, password))
+        .expect(400);
+    }
+    await post('password/reset')
+      .send({
+        ...resetBody(owner.email, token),
+        confirmPassword: 'Different123!',
+      })
+      .expect(400);
+    await post('password/reset')
+      .send(resetBody(owner.email, token, 'Abc123!x'))
+      .expect(200);
+    await post('login')
+      .send({ email: owner.email, password: 'Abc123!x' })
+      .expect(200);
+  });
+  it('binds verification codes and proofs to their purpose and email', async () => {
+    const owner = await resetUser();
+    await post('email/send-code')
+      .send({ email: owner.email, purpose: 'PASSWORD_RESET' })
+      .expect(200);
+    const code = delivered.get(owner.email);
+    await post('email/verify-code')
+      .send({ email: owner.email, code, purpose: 'SIGNUP' })
+      .expect(400);
+    const verified = await post('email/verify-code')
+      .send({ email: owner.email, code, purpose: 'PASSWORD_RESET' })
+      .expect(200);
+    const token = verified.body.result.emailVerificationToken;
+    await post('password/reset')
+      .send(resetBody('wrong@example.com', token))
+      .expect(400);
+    await post('password/reset')
+      .send(resetBody(owner.email, token))
+      .expect(200);
+    const signupEmail = `purpose-${randomUUID()}@example.com`;
+    const signupProof = await emailProof(signupEmail);
+    await post('password/reset')
+      .send(resetBody(signupEmail, signupProof))
+      .expect(400);
+    // A reset proof also cannot authorize signup if the original account is removed.
+    const removed = await resetUser();
+    const resetToken = await resetProof(removed.email);
+    await db.user.delete({ where: { id: removed.user.id } });
+    await post('signup')
+      .send({
+        ...account,
+        email: removed.email,
+        emailVerificationToken: resetToken,
+      })
+      .expect(400);
+  });
+  it('does not disclose or deliver reset codes for unknown accounts', async () => {
+    const email = `unknown-${randomUUID()}@example.com`;
+    const res = await post('email/send-code')
+      .send({ email, purpose: 'PASSWORD_RESET' })
+      .expect(200);
+    expect(res.body.result).toEqual({ expiresIn: 180, resendAfter: 60 });
+    expect(delivered.has(email)).toBe(false);
+    await post('email/send-code').send({ email, purpose: null }).expect(400);
+    await post('email/send-code').send({ email, purpose: 'LOGIN' }).expect(400);
+  });
+  it('allows exactly one simultaneous reset and rejects an old-password login after it', async () => {
+    const owner = await resetUser();
+    const proof = await resetProof(owner.email);
+    const results = await Promise.all(
+      ['After123!', 'Other123!'].map((password) =>
+        post('password/reset').send(resetBody(owner.email, proof, password)),
+      ),
+    );
+    expect(results.map((r) => r.status).sort()).toEqual([200, 400]);
+    await expect(
+      app
+        .get(AuthRepository)
+        .createSession(
+          owner.user.id,
+          randomUUID(),
+          hashRefreshToken(randomUUID()),
+          new Date(Date.now() + 60000),
+          owner.user.passwordHash,
+        ),
+    ).rejects.toMatchObject({ status: 401 });
+    expect(
+      await db.authSession.count({
+        where: { userId: owner.user.id, revokedAt: null },
+      }),
+    ).toBe(0);
+  });
+  it('rejects expired reset proof and invalidates it on a new purpose send', async () => {
+    const owner = await resetUser();
+    const proof = await resetProof(owner.email);
+    await db.emailVerification.update({
+      where: { email: owner.email },
+      data: { proofExpiresAt: new Date(0), sentAt: new Date(0) },
+    });
+    await post('password/reset')
+      .send(resetBody(owner.email, proof))
+      .expect(400);
+    await post('email/send-code')
+      .send({ email: owner.email, purpose: 'SIGNUP' })
+      .expect(200);
+    await post('password/reset')
+      .send(resetBody(owner.email, proof))
+      .expect(400);
+    expect(
+      (await db.user.findUniqueOrThrow({ where: { id: owner.user.id } }))
+        .passwordHash,
+    ).toBe(owner.user.passwordHash);
   });
 });

@@ -24,6 +24,7 @@ export class AuthRepository {
         const proof = await tx.emailVerification.updateMany({
           where: {
             email: user.email,
+            purpose: 'SIGNUP',
             proofHash: emailProofHash,
             proofExpiresAt: { gt: new Date() },
           },
@@ -59,9 +60,71 @@ export class AuthRepository {
     id: string,
     tokenHash: string,
     expiresAt: Date,
+    passwordHash: string,
   ) {
-    return this.prisma.authSession.create({
-      data: { id, userId, tokenHash, expiresAt },
+    return this.prisma.$transaction(async (tx) => {
+      // Lock the user row and check the hash again. An old-password login racing
+      // a reset must not create a surviving session after global revocation.
+      const current = await tx.user.updateMany({
+        where: { id: userId, passwordHash },
+        data: { passwordHash },
+      });
+      if (current.count !== 1)
+        throw new ApiError(
+          401,
+          'AUTH401',
+          '이메일 또는 비밀번호가 올바르지 않습니다.',
+        );
+      return tx.authSession.create({
+        data: { id, userId, tokenHash, expiresAt },
+      });
+    });
+  }
+
+  async findPasswordResetUser(email: string, proofHash: string) {
+    const proof = await this.prisma.emailVerification.findFirst({
+      where: {
+        email,
+        purpose: 'PASSWORD_RESET',
+        proofHash,
+        proofExpiresAt: { gt: new Date() },
+      },
+    });
+    return proof ? this.findUser(email) : null;
+  }
+
+  async resetPassword(user: User, proofHash: string, passwordHash: string) {
+    await this.prisma.$transaction(async (tx) => {
+      const now = new Date();
+      const proof = await tx.emailVerification.updateMany({
+        where: {
+          email: user.email,
+          purpose: 'PASSWORD_RESET',
+          proofHash,
+          proofExpiresAt: { gt: now },
+        },
+        data: { proofHash: null, proofExpiresAt: null, expiresAt: new Date(0) },
+      });
+      if (proof.count !== 1)
+        throw new ApiError(
+          400,
+          'AUTH400',
+          '비밀번호 재설정을 위한 이메일 인증이 필요합니다.',
+        );
+      const updated = await tx.user.updateMany({
+        where: { id: user.id, passwordHash: user.passwordHash },
+        data: { passwordHash },
+      });
+      if (updated.count !== 1)
+        throw new ApiError(
+          400,
+          'AUTH400',
+          '비밀번호가 변경되었습니다. 이메일 인증을 다시 진행해 주세요.',
+        );
+      await tx.authSession.updateMany({
+        where: { userId: user.id, revokedAt: null },
+        data: { revokedAt: now },
+      });
     });
   }
   findSessionByHash(tokenHash: string) {

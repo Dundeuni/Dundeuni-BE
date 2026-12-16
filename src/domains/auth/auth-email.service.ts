@@ -5,8 +5,9 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { ApiError } from '../../common/http/api-error';
 import { AuthMailService } from './auth-mail.service';
 import { hashRefreshToken } from './auth-token.service';
+import { EmailVerificationPurpose } from '@prisma/client';
 
-export const EMAIL_CODE_SECONDS = 300;
+export const EMAIL_CODE_SECONDS = 180;
 export const EMAIL_PROOF_SECONDS = 600;
 
 @Injectable()
@@ -17,7 +18,7 @@ export class AuthEmailService {
     private readonly mail: AuthMailService,
   ) {}
 
-  private hash(email: string, code: string) {
+  private hash(email: string, code: string, purpose: EmailVerificationPurpose) {
     const secret = this.config.get<string>('JWT_ACCESS_SECRET');
     if (
       !secret ||
@@ -26,13 +27,16 @@ export class AuthEmailService {
     )
       throw new ApiError(500, 'COMMON500', '인증 비밀값 설정이 필요합니다.');
     return createHmac('sha256', secret)
-      .update(`email-verification:${email}:${code}`)
+      .update(`email-verification:${purpose}:${email}:${code}`)
       .digest('hex');
   }
 
-  async send(email: string) {
+  async send(
+    email: string,
+    purpose: EmailVerificationPurpose = EmailVerificationPurpose.SIGNUP,
+  ) {
     const code = randomInt(0, 1000000).toString().padStart(6, '0');
-    const codeHash = this.hash(email, code);
+    const codeHash = this.hash(email, code, purpose);
     // Serialize sends for the same email across API instances. SMTP failure rolls
     // back the challenge, so a failed resend does not invalidate the old code.
     await this.prisma.$transaction(
@@ -56,6 +60,7 @@ export class AuthEmailService {
             '이메일 발송 한도를 초과했습니다. 1시간 후 다시 시도해 주세요.',
           );
         const data = {
+          purpose,
           codeHash,
           expiresAt: new Date(now.getTime() + EMAIL_CODE_SECONDS * 1000),
           sentAt: now,
@@ -72,15 +77,24 @@ export class AuthEmailService {
           create: { email, ...data },
           update: data,
         });
-        await this.mail.sendCode(email, code);
+        // Do not disclose whether the reset email belongs to an account.
+        if (
+          purpose === EmailVerificationPurpose.SIGNUP ||
+          (await tx.user.findUnique({ where: { email } }))
+        )
+          await this.mail.sendCode(email, code, purpose);
       },
       { timeout: 20000, maxWait: 5000 },
     );
     return { expiresIn: EMAIL_CODE_SECONDS, resendAfter: 60 };
   }
 
-  async verify(email: string, code: string) {
-    const codeHash = this.hash(email, code);
+  async verify(
+    email: string,
+    code: string,
+    purpose: EmailVerificationPurpose = EmailVerificationPurpose.SIGNUP,
+  ) {
+    const codeHash = this.hash(email, code, purpose);
     const token = randomBytes(32).toString('hex');
     const now = new Date();
     const proofExpiresAt = new Date(now.getTime() + EMAIL_PROOF_SECONDS * 1000);
@@ -89,6 +103,7 @@ export class AuthEmailService {
       const attempt = await tx.emailVerification.updateMany({
         where: {
           email,
+          purpose,
           expiresAt: { gt: now },
           attempts: { lt: 5 },
           proofHash: null,
@@ -97,7 +112,13 @@ export class AuthEmailService {
       });
       if (attempt.count !== 1) return false;
       const result = await tx.emailVerification.updateMany({
-        where: { email, codeHash, expiresAt: { gt: now }, proofHash: null },
+        where: {
+          email,
+          purpose,
+          codeHash,
+          expiresAt: { gt: now },
+          proofHash: null,
+        },
         data: { proofHash: hashRefreshToken(token), proofExpiresAt },
       });
       return result.count === 1;
