@@ -1,5 +1,5 @@
 import { AccessTokenGuard } from '../../common/auth/access-token.guard';
-import { HistoryController } from './history.controller';
+import { HistoryController, HistoryDeleteController } from './history.controller';
 import {
   PhotoSelectionController,
   PhotoSelectionGuard,
@@ -58,6 +58,7 @@ import {
   ],
   controllers: [
     HistoryController,
+    HistoryDeleteController,
     AnalysisController,
     PhotoSelectionController,
     PhoneAnalysisController,

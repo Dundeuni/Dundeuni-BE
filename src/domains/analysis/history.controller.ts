@@ -1,5 +1,6 @@
 import {
   Controller,
+  Delete,
   Get,
   Param,
   ParseUUIDPipe,
@@ -9,6 +10,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { AuthSessionGuard } from '../auth/auth-session.guard';
 import { effectiveModel } from './image-recheck';
 import { RequestUserGuard } from '../../common/auth/request-user.guard';
 import { AuthenticatedRequest } from '../../common/auth/access-token.guard';
@@ -124,6 +126,48 @@ export class HistoryController {
           ),
         ),
       },
+    };
+  }
+}
+
+@ApiTags('History')
+@ApiBearerAuth()
+@Controller(['history', 'analysis/history'])
+@UseGuards(AuthSessionGuard)
+@UseFilters(ApiErrorFilter)
+export class HistoryDeleteController {
+  constructor(private readonly prisma: PrismaService) {}
+
+  @Delete(':analysisId')
+  @ApiOperation({ summary: '본인 검사 기록 개별 영구 삭제' })
+  async deleteOne(
+    @Req() request: AuthenticatedRequest,
+    @Param('analysisId', new ParseUUIDPipe()) id: string,
+  ) {
+    const { count } = await this.prisma.analysis.deleteMany({
+      where: { id, userId: request.user.id },
+    });
+    if (!count)
+      throw new ApiError(404, 'COMMON404', '검사 기록이 없거나 조회할 수 없습니다.');
+    return {
+      isSuccess: true,
+      code: 'ANALYSIS200',
+      message: '검사 기록 삭제에 성공했습니다.',
+      result: { deletedCount: count },
+    };
+  }
+
+  @Delete()
+  @ApiOperation({ summary: '본인 검사 기록 전체 영구 삭제' })
+  async deleteAll(@Req() request: AuthenticatedRequest) {
+    const { count } = await this.prisma.analysis.deleteMany({
+      where: { userId: request.user.id },
+    });
+    return {
+      isSuccess: true,
+      code: 'ANALYSIS200',
+      message: '검사 기록 전체 삭제에 성공했습니다.',
+      result: { deletedCount: count },
     };
   }
 }
