@@ -1,4 +1,6 @@
-import { createHmac } from 'node:crypto';
+import { JwtService } from '@nestjs/jwt';
+import type { INestApplication } from '@nestjs/common';
+import request from 'supertest';
 import { randomUUID } from 'node:crypto';
 export const textWire = (
   analysisId: string,
@@ -32,18 +34,47 @@ export const textWire = (
   processingMs: 12,
 });
 
-export const textTestSecret = 'text-fixture-secret';
-
-export function textTestAuthorization(
-  secret = textTestSecret,
-  sub = 'development-user',
-) {
-  const header = Buffer.from(JSON.stringify({ alg: 'HS256' })).toString(
-    'base64url',
+export const textTestSecret = randomUUID();
+export const textTestUser = randomUUID();
+const sessionId = randomUUID();
+export const textTestSession = {
+  findUnique: async ({ where }: { where: { id: string } }) =>
+    where.id === sessionId
+      ? {
+          id: sessionId,
+          userId: textTestUser,
+          user: { id: textTestUser },
+          expiresAt: new Date(Date.now() + 60000),
+          revokedAt: null,
+        }
+      : null,
+};
+export function textTestAuthorization() {
+  return (
+    'Bearer ' +
+    new JwtService().sign(
+      { sid: sessionId, tokenUse: 'access' },
+      {
+        secret: textTestSecret,
+        issuer: 'dundeuni',
+        audience: 'dundeuni-app',
+        subject: textTestUser,
+        expiresIn: 900,
+      },
+    )
   );
-  const claims = Buffer.from(
-    JSON.stringify({ sub, exp: Math.floor(Date.now() / 1000) + 3600 }),
-  ).toString('base64url');
-  const body = `${header}.${claims}`;
-  return `Bearer ${body}.${createHmac('sha256', secret).update(body).digest('base64url')}`;
+}
+export async function signupTextTester(app: INestApplication) {
+  const response = await request(app.getHttpServer())
+    .post('/api/auth/signup')
+    .send({
+      email: randomUUID() + '@example.com',
+      password: randomUUID(),
+      nickname: '문자검증',
+    })
+    .expect(201);
+  return {
+    authorization: 'Bearer ' + response.body.result.accessToken,
+    userId: response.body.result.user.id as string,
+  };
 }

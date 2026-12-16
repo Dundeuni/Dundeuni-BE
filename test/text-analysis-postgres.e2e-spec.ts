@@ -1,4 +1,4 @@
-import { textTestAuthorization, textTestSecret } from './fixtures/text-risk';
+import { signupTextTester, textTestSecret } from './fixtures/text-risk';
 import { configureAnalysisSwagger } from '../src/domains/analysis/analysis.swagger';
 import { randomUUID } from 'node:crypto';
 import { INestApplication, Logger, ValidationPipe } from '@nestjs/common';
@@ -15,6 +15,7 @@ import { IMAGE_ANALYSIS_PROVIDER } from '../src/domains/analysis/image-analysis.
 
 const dbDescribe = process.env.TEXT13_DB_URL ? describe : describe.skip;
 dbDescribe('#13 actual PostgreSQL verification (isolated test DB only)', () => {
+  let tester: Awaited<ReturnType<typeof signupTextTester>>;
   let app: INestApplication;
   let prisma: PrismaClient;
   const ai = {
@@ -27,7 +28,7 @@ dbDescribe('#13 actual PostgreSQL verification (isolated test DB only)', () => {
   const post = (text: unknown) =>
     request(app.getHttpServer())
       .post('/api/analysis')
-      .set('Authorization', textTestAuthorization())
+      .set('Authorization', tester.authorization)
       .send({ type: 'TEXT', text });
   beforeAll(async () => {
     const url = new URL(process.env.TEXT13_DB_URL!);
@@ -67,6 +68,7 @@ dbDescribe('#13 actual PostgreSQL verification (isolated test DB only)', () => {
     );
     await app.init();
     await app.listen(0, '127.0.0.1');
+    tester = await signupTextTester(app);
   });
   afterAll(async () => {
     await app?.close();
@@ -162,16 +164,12 @@ dbDescribe('#13 actual PostgreSQL verification (isolated test DB only)', () => {
     expect(
       await repository.findActiveTextForUser(
         id,
-        'development-user',
+        tester.userId,
         new Date(row.expiresAt.getTime() - 1),
       ),
     ).not.toBeNull();
     expect(
-      await repository.findActiveTextForUser(
-        id,
-        'development-user',
-        row.expiresAt,
-      ),
+      await repository.findActiveTextForUser(id, tester.userId, row.expiresAt),
     ).toBeNull();
     expect(
       await repository.findActiveTextForUser(id, 'other-user', row.createdAt),

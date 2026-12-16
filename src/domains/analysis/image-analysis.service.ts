@@ -1,3 +1,4 @@
+import { Reviews, validateRechecks } from './image-recheck';
 import { createHash } from 'node:crypto';
 import { ConfigService } from '@nestjs/config';
 import {
@@ -24,9 +25,11 @@ export interface AiImageAnalysisRequestV1 {
   sourceType: 'IMAGE' | 'SCREEN_CROP';
   models: 'ALL' | 'GENERATION' | 'MANIPULATION';
   deadlineAt: string;
+  recheck?: boolean;
 }
 export interface ValidatedImageAnalysisV1 {
   format: 'v1';
+  reviews?: Reviews;
   models: ImageModelsPublicResultDto;
   completedAt: Date;
 }
@@ -95,6 +98,8 @@ export class ImageAnalysisService {
           );
         }),
       ]);
+      if (request?.recheck && Date.now() >= Date.parse(request.deadlineAt))
+        throw new ImageAnalysisError('TIMEOUT');
       if (value && typeof value === 'object' && 'contractVersion' in value) {
         const response = this.validateV1Response(value);
         if (
@@ -125,6 +130,12 @@ export class ImageAnalysisService {
           throw new Error('AI input hash mismatch');
         return {
           format: 'v1',
+          ...(request.recheck && {
+            reviews: validateRechecks(
+              response,
+              this.config.get<string>('DUNDEUNI_RECHECK_POLICY_SHA256'),
+            ),
+          }),
           completedAt: new Date(response.completedAt),
           models: {
             status: response.status,
@@ -133,6 +144,7 @@ export class ImageAnalysisService {
           },
         };
       }
+      if (request?.recheck) throw new Error('Recheck requires model results');
       const result = value as ImageAnalysisResult;
       if (
         !Number.isFinite(result.aiGenerationScore) ||
@@ -169,7 +181,7 @@ export class ImageAnalysisService {
     if (!model) return null;
     return {
       status: model.status,
-      modelName: name,
+      modelName: model.modelName ?? name,
       modelVersion: model.modelVersion,
       policyVersion: model.policyVersion,
       displayScore: model.displayScore,

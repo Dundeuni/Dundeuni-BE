@@ -5,9 +5,32 @@ import {
   ImageModelPublicResultDto,
 } from './image-analysis-v1.dto';
 export type ModelKind = 'generation' | 'manipulation';
-export function pilotDecision(kind: ModelKind, score: number): AiModelDecision {
+export const PROBE_PREFIX = 'CuRe-probe-pe-core-l14-336-';
+export const STRIDE_VERSION = 'STRIDE-weighted-a3f991f22cf6-fb320ab4dc50-v1';
+
+export function pilotDecision(
+  kind: ModelKind,
+  score: number,
+  modelName?: string,
+  modelVersion?: string,
+): AiModelDecision {
   if (!Number.isFinite(score) || score < 0 || score > 1)
     throw new Error('Invalid raw score');
+  if (kind === 'generation' && modelVersion?.startsWith(PROBE_PREFIX))
+    return score >= 0.5
+      ? 'AI_GENERATED_SUSPECTED'
+      : 'NO_CLEAR_GENERATION_SIGNAL';
+  if (modelName === 'STRIDE') {
+    if (kind !== 'manipulation' || modelVersion !== STRIDE_VERSION)
+      throw new Error('Unsupported STRIDE model');
+    return score >= 0.9994966983795166
+      ? 'MANIPULATION_SUSPECTED'
+      : 'NO_CLEAR_MANIPULATION_SIGNAL';
+  }
+  if (kind === 'manipulation' && modelName === 'FUSED')
+    return score >= 0.19978919508866966
+      ? 'MANIPULATION_SUSPECTED'
+      : 'NO_CLEAR_MANIPULATION_SIGNAL';
   if (kind === 'generation')
     return score < 0.000004
       ? 'NO_CLEAR_GENERATION_SIGNAL'

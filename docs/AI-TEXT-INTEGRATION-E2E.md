@@ -164,18 +164,17 @@ PostgreSQL은 새 localhost/pb23_test_1792490961279/public만 사용했다.
 
 ## 실행 방법
 
-테스트 worktree에서 실행한다. 현재 임시 도구는 접속 값을 출력하지 않고 비공개 상태 파일에서 읽는다.
+기본 회귀 테스트는 외부 AI를 호출하지 않는다. 실제 연동은 다음 조건을 먼저 확인하고 QA 저장소 루트에서 별도로 실행한다.
+
+- `AI_SERVICE_BASE_URL`은 `test/text-ai-live.e2e-spec.ts`에 지정한 HTTPS 호스트와 일치해야 한다. 서버 소유자와 현재 주소, 직접 텍스트 및 이미지 OCR 지원 여부를 확인한다. 이전 터널 주소에 토큰을 임의로 전송하지 않는다.
+- 해당 서버의 `TEXT_AI_SERVICE_TOKEN` 또는 `AI_SERVICE_TOKEN`을 실행 환경에 설정한다.
+- `AI_E2E_DB_URL`은 마이그레이션을 적용한 로컬 전용 PostgreSQL DB를 가리켜야 한다. DB 이름은 `pb23_test_` 뒤에 숫자만 허용한다. 운영·공유 DB는 사용하지 않는다.
+- 위 값들은 테스트 프로세스 시작 전에 환경변수로 전달한다. 테스트가 실행되는 시점에 `AI_E2E_LIVE`가 `1`이 아니면 이 한 건은 skip으로 집계한다.
 
 ```bash
-# 실제 AI를 강제로 비활성화하고 Mock + 격리 DB 회귀
-node /private/tmp/ai-e2e-smlf4y32/db-tests.cjs
-
-# 해당 서버용 토큰 갱신 확인 후에만 명시적으로 실행
-node /private/tmp/ai-e2e-smlf4y32/run-live.cjs
+AI_E2E_LIVE=1 npm test -- --runInBand --runTestsByPath test/text-ai-live.e2e-spec.ts
 ```
 
-live suite는 기본 skip이다. AI_E2E_LIVE=1, AI_SERVICE_BASE_URL, 환경 토큰,
-명시적 AI_E2E_DB_URL이 모두 필요하고 서버 host와 테스트 DB 이름 guard를 검사한다.
 4개 합성 문자열 직접 호출 → 4개 backend/DB 요청 및 완료 재전송 → 1개 합성 OCR/DB를 순서대로 실행하고 첫 실패 시 나머지를 중단한다.
 AI의 예상 정답을 강제하지 않고 실제 native decision/score/quality만 기록한다.
 OCR 이미지는 메모리에서 만들고 해제한다. 결과 파일은 text/evidence/limitations를 제외한 metadata만 0600으로 저장한다.

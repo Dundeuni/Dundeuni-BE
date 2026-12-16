@@ -1,4 +1,8 @@
-import { textTestAuthorization, textTestSecret } from './fixtures/text-risk';
+import {
+  textTestAuthorization,
+  textTestSecret,
+  textTestSession,
+} from './fixtures/text-risk';
 import { configureAnalysisSwagger } from '../src/domains/analysis/analysis.swagger';
 import { randomUUID } from 'node:crypto';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
@@ -20,7 +24,10 @@ describe('TEXT analysis JSON API with real Service/Repository and mocked Prisma 
   let rows: Analysis[];
   const ai = { analyze: jest.fn() };
   const usage = { reserveAiUsage: jest.fn(), releaseAiUsage: jest.fn() };
-  const db = { analysis: { create: jest.fn(), findFirst: jest.fn() } };
+  const db = {
+    authSession: textTestSession,
+    analysis: { create: jest.fn(), findFirst: jest.fn() },
+  };
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(ConfigService)

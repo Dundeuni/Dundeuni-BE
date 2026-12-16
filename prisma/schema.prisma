@@ -11,6 +11,7 @@ enum AnalysisType {
   IMAGE
   TEXT
   URL
+  PHONE
 }
 
 enum AnalysisStatus {
@@ -55,6 +56,7 @@ model Analysis {
   userId            String
   type              AnalysisType
   status            AnalysisStatus @default(QUEUED)
+  photoSelection    Json?
   requestHash       String
   idempotencyKey    String?        @db.VarChar(128)
   aiGenerationScore Float?
@@ -70,13 +72,17 @@ model Analysis {
   expiresAt         DateTime
 
   imageResultStatus ImageResultStatus?
+  phoneResult       PhoneAnalysisResult?
   modelResults      AnalysisModelResult[]
+  summaryJob        AnalysisSummaryJob?
   summary           String?
+  summaryDetail     Json?
   summaryStatus     AnalysisSummaryStatus?
   summaryModel      String?
   summarizedAt      DateTime?
 
   @@unique([userId, idempotencyKey])
+  @@index([userId, status, completedAt])
   @@map("analysis_requests")
 }
 
@@ -85,6 +91,7 @@ model AnalysisModelResult {
   analysisId    String              @db.Uuid
   analysis      Analysis            @relation(fields: [analysisId], references: [id], onDelete: Cascade)
   kind          ImageModelKind
+  recheck       Json?               @db.JsonB
   status        ImageModelStatus
   displayScore  Int?
   decision      ImageModelDecision?
@@ -98,4 +105,156 @@ model AnalysisModelResult {
 
   @@unique([analysisId, kind])
   @@map("analysis_model_results")
+}
+
+enum SummaryJobStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+model AnalysisSummaryJob {
+  analysisId    String           @id @db.Uuid
+  analysis      Analysis         @relation(fields: [analysisId], references: [id], onDelete: Cascade)
+  status        SummaryJobStatus @default(PENDING)
+  attempts      Int              @default(0)
+  nextRunAt     DateTime         @default(now())
+  leaseUntil    DateTime?
+  leaseToken    String?          @db.Uuid
+  lastErrorCode String?
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+
+  @@index([status, nextRunAt])
+  @@map("analysis_summary_jobs")
+}
+
+model PhoneAnalysisResult {
+  analysisId String @id @db.Uuid
+  analysis Analysis @relation(fields: [analysisId], references: [id], onDelete: Cascade)
+  phoneNumber String
+  provider String @default("APICK")
+  riskLevel String?
+  spamType String?
+  reportCount Int?
+  reportCountRaw String?
+  cyberCrime String?
+  reasons Json?
+  rawData Json?
+  normalizedData Json?
+  policyVersion String?
+  analyzedAt DateTime?
+  createdAt DateTime @default(now())
+
+  @@map("phone_analysis_results")
+}
+
+enum FamilyRole {
+  ADMIN
+  MEMBER
+}
+
+enum FamilySyncMode {
+  IMMEDIATE
+  HOURLY
+  DAILY
+}
+
+model FamilyGroup {
+  id          String             @id @default(uuid()) @db.Uuid
+  name        String
+  ownerId     String             @unique
+  createdAt   DateTime           @default(now())
+  syncMode    FamilySyncMode     @default(IMMEDIATE)
+  members     FamilyMember[]
+  invitations FamilyInvitation[]
+  safeCode    FamilySafeCode?
+
+  @@map("family_groups")
+}
+
+model FamilySafeCode {
+  familyId     String      @id @db.Uuid
+  family       FamilyGroup @relation(fields: [familyId], references: [id], onDelete: Cascade)
+  questionId   String
+  questionText String
+  answerHash   String
+  updatedAt    DateTime    @updatedAt
+
+  @@map("family_safe_codes")
+}
+
+model FamilyMember {
+  userId                     String      @id
+  familyId                   String      @db.Uuid
+  family                     FamilyGroup @relation(fields: [familyId], references: [id], onDelete: Cascade)
+  role                       FamilyRole
+  slot                       Int
+  joinedAt                   DateTime    @default(now())
+  textSharingEnabled         Boolean     @default(false)
+  textSharingConsentedAt     DateTime?
+  textSharingConsentVersion  String?
+  imageSharingEnabled        Boolean     @default(false)
+  imageSharingConsentedAt    DateTime?
+  imageSharingConsentVersion String?
+
+  dangerNotificationsEnabled  Boolean @default(false)
+  cautionNotificationsEnabled Boolean @default(false)
+  sosNotificationsEnabled     Boolean @default(false)
+
+  @@unique([familyId, slot])
+  @@map("family_members")
+}
+
+model FamilyInvitation {
+  id          String      @id @default(uuid()) @db.Uuid
+  familyId    String      @db.Uuid
+  family      FamilyGroup @relation(fields: [familyId], references: [id], onDelete: Cascade)
+  activeCode  String?     @unique
+  activeGroup String?     @unique @db.Uuid
+  expiresAt   DateTime
+  usedAt      DateTime?
+  revokedAt   DateTime?
+
+  @@index([familyId])
+  @@index([expiresAt])
+  @@map("family_invitations")
+}
+
+model FamilyInvitationAttempt {
+  key          String    @id
+  windowEndsAt DateTime
+  failures     Int       @default(0)
+  requests     Int       @default(0)
+  blockedUntil DateTime?
+
+  @@index([windowEndsAt])
+  @@map("family_invitation_attempts")
+}
+
+model User {
+  id           String        @id @default(uuid()) @db.Uuid
+  email        String        @unique @db.VarChar(254)
+  nickname     String        @db.VarChar(30)
+  passwordHash String
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  sessions     AuthSession[]
+
+  @@map("users")
+}
+
+model AuthSession {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique @db.Char(64)
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@index([userId, expiresAt])
+  @@map("auth_sessions")
 }

@@ -6,8 +6,9 @@ AI 생성·변조 가능성과 사기 위험은 하나의 점수로 합치지 �
 
 ## POST /api/analysis — IMAGE
 
-로그인 미구현으로 AccessTokenGuard를 임시 주석 처리했다. Authorization 헤더 없이 요청할 수 있다.
-모든 요청은 임시 사용자 `development-user`로 저장한다. 로그인 구현 후 Guard와 인증 사용자 ID를 복원한다.
+분석 요청은 AuthSessionGuard로 로그인한 사용자와 DB 세션을 검증한다. 명시적인 development 환경에서 인증 헤더가 없는 분석 요청에만 기존 개발용 사용자를 유지한다. 가족 API에는 이 예외가 없다.
+`Authorization: Bearer <accessToken>`이 필수이며 사용자 ID는 검증한 토큰에서 가져온다.
+토큰 발급 방법은 [Auth/User API](auth-user.md)를 참고한다.
 
 요청은 `multipart/form-data`이며 필드는 `type=IMAGE`, `file`이다.
 P0 `AnalysisType`은 IMAGE/TEXT/URL이다. IMAGE는 multipart, TEXT는 JSON을 지원하며 URL은 400으로 거부한다.
@@ -18,6 +19,7 @@ MIME, 확장자, 파일 시그니처 및 크기를 확인한다. sharp 전체 �
 
 ```bash
 curl -X POST http://localhost:3000/api/analysis \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
   -F 'type=IMAGE' -F 'file=@sample.png'
 ```
 
@@ -29,7 +31,7 @@ type/파일 검증 → Analysis(QUEUED) 생성
 
 각 요청은 Provider 실행과 결과 저장을 기다리는 구조다. 성공 HTTP 상태는 요청 계약에 맞춰 202를 사용한다.
 같은 이미지를 다시 보내도 매번 새 분석 요청으로 처리한다.
-별도 작업 큐나 백그라운드 작업은 구현하지 않았다. GET 조회 API는 후속 범위다.
+이미지 분석은 동기 처리한다. Gemini 요약은 별도 DB 작업 큐/Worker로 비동기 처리하며, 분석 상세 GET은 아래 #89 계약을 따른다.
 
 ```json
 {
@@ -67,10 +69,11 @@ status는 QUEUED/ANALYZING/COMPLETED/FAILED이다.
 ### 오류
 
 공통 형식: `{ "isSuccess": false, "code": "COMMON400", "message": "...", "result": null }`.
-Analysis Controller에만 필터를 적용해 기존 Health 응답은 유지한다.
+Auth 및 Analysis Controller에 공통 필터를 적용하고 기존 Health 응답은 유지한다.
 
 | HTTP | code        | 상황                                                |
 | ---- | ----------- | --------------------------------------------------- |
+| 401  | AUTH401     | 토큰 오류 또는 폐기·만료된 세션 |
 | 400  | COMMON400   | type/file 누락, IMAGE 이외의 type, 잘못된 multipart |
 | 413  | COMMON413   | 크기 초과                                           |
 | 415  | COMMON415   | MIME/확장자/시그니처 불일치                         |
@@ -88,7 +91,7 @@ IMAGE 유형+MIME+이미지 바이트 SHA-256을 requestHash로 저장하지만 
 
 원본 이미지와 파일 이름은 DB/디스크에 저장하지 않는다. 메모리 버퍼는 성공·실패·검증 실패 후 정리한다.
 검증 이전 multer 거부 시 버퍼는 요청 종료 후 해제된다. 이미지/토큰/민감정보를 로그에 출력하지 않는다.
-현재 userId는 임시 값 `development-user`로 저장하며 Auth/User 연동 후 인증 사용자 ID와 FK를 연결한다.
+인증된 요청은 실제 사용자 ID로 저장한다. 기존 development-user 기록은 유지하며 새 사용자에게 자동 귀속하지 않는다. 기존 행 호환을 위해 분석 테이블에 사용자 FK는 추가하지 않았다.
 분석 근거는 최소 데이터로 JSON에 저장하며 실제 Provider가 원본 개인정보를 근거에 재출력하지 않도록 계약을 확정해야 한다.
 `ANALYSIS_RETENTION_SECONDS`로 expiresAt을 기록한다. 개발 예시 24시간은 확정 정책이 아니다.
 자동 삭제, 기록 저장 동의은 미구현이며 운영 전 확정이 필요하다. expiresAt 경과 자체가 재분석/차감을 유발하지 않는다.
@@ -99,6 +102,7 @@ IMAGE 유형+MIME+이미지 바이트 SHA-256을 requestHash로 저장하지만 
 - `AnalysisUsageService`: IMAGE 1회 예약/차감. analysisId 기준 중복 방지와 실패 복구를 실제 Usage 시스템에 연결. 현재 차감 없음.
 - 실제 Usage와 Analysis 간 원자성/실패 복구 정책 확정. 구독 시스템은 이번 범위에서 구현하지 않음.
 - aiRiskLevel enum, 인증 issuer/audience, 파일 크기, 기록 동의·보관·삭제 정책 확정.
+- TEXT/URL 분석은 후속 구현. GET /api/analysis/{analysisId}는 아래 #89 계약을 따른다.
 - TEXT AI 연동은 #96, URL 분석과 GET /api/analysis/{analysisId}는 후속 구현.
 
 ### 설치/검증
@@ -122,8 +126,8 @@ API 통합 테스트는 Nest/multipart/Swagger를 실제 실행하고 Repository
 대상 내부 엔드포인트는 `POST /internal/v1/image-analyses`이다. 실제 HTTP 호출은 아직 구현하지 않았다.
 `image-analysis-v1.dto.ts`에 AI wire 타입과 BE 공개 projection 타입을 분리하고,
 `ImageAnalysisService.validateV1Response`에 알려진 계약 규칙 검증 진입점을 마련했다.
-기존 `POST /api/analysis` 요청·응답·HTTP 상태·파일 검증·인증 임시 비활성화 상태는 유지한다.
-GET 상세 조회는 기존에도 미구현이며 이번 작업에서도 추가하지 않는다. 멱등성 키는 이전 제거 상태를 유지한다.
+기존 `POST /api/analysis` 요청·응답·HTTP 상태·파일 검증은 유지한다.
+이 v1 구조 준비 단계에서는 GET 상세 조회를 추가하지 않았다. 이후 #89 구현은 아래 절을 따른다. 멱등성 키는 이전 제거 상태를 유지한다.
 Swagger components에 새 projection을 등록했지만 현재 POST 응답에 이를 추가하지 않는다.
 
 ### 상태와 저장 구조
@@ -142,7 +146,7 @@ Swagger components에 새 projection을 등록했지만 현재 POST 응답에 �
 ### Repository 재사용 메서드
 
 - `saveModelResults(analysisId, result)`: AI wire 객체가 아닌 BE 정규화 projection을 받는다. 모델 upsert와 집계 상태를 트랜잭션으로 저장한다. null 모델은 upsert하지 않아 기존 결과를 유지한다.
-- `findWithModelResults(id)`: 기존 메타데이터/레거시 결과와 모델별 결과·요약 필드 조회. HTTP 조회 API가 아니며 이후 호출자가 인증·소유권·만료를 확인해야 한다.
+- `findWithModelResults(id)`: 기존 메타데이터/레거시 결과와 모델별 결과·요약 필드 조회. #89 GET API에서 재사용하며 기존 사용자 정책·소유권·만료를 확인한 뒤 공개 DTO로 변환한다.
 - imageResultStatus는 최근 전달한 AI 응답의 집계 상태이고 modelResults에는 이전 요청에서 보존된 모델 결과도 있을 수 있다. 재시도·다중 실행 집계 정책은 추후 합의한다.
 - `saveSummary(id, value)`: null(미생성), PENDING(작업 시작), COMPLETED, FAILED를 구분한다. Gemini 호출/자동 요약/큐/재시도는 구현하지 않았다.
 - Mock 흐름에서 부분 성공은 BE COMPLETED + AI PARTIAL_FAILED, 모두 실패는 BE FAILED + AI FAILED로 저장한다.
@@ -235,7 +239,7 @@ generation/manipulation/rawScore/localization/imageResultStatus를 POST 응답�
 - aiGenerationScore: 성공한 CuRe displayScore만 사용. 보류/실패면 null.
 - reasons/modelVersion: 성공한 CuRe의 근거/버전만 사용. CuRe 실패면 null.
 - aiRiskLevel: 정책 미확정으로 null. TruFor 점수와 합산하거나 사기 위험도로 변환하지 않는다.
-- TruFor의 상세 결과는 DB 모델별 조회 메서드로 확인한다. 새 GET API는 구현하지 않는다.
+- TruFor의 상세 결과는 DB 모델별 조회 메서드와 #89 GET 상세 조회 API로 확인한다.
 - 기존 레거시 Provider 검증·저장 경로는 보존한다. v1 응답은 기존 validator와 명시적 projection을 거친다.
 
 ### 초안과 최종 명세 구분
@@ -326,7 +330,7 @@ Mock 요청에서도 analysisId/elementId UUID, requestId UUID v4, 미래 UTC RF
 
 ### 범위
 
-기존 공개 POST 응답·인증 임시 비활성화·development-user·멱등성 제거 상태 유지.
+이 절은 과거 구현 기록이다. 현재 POST 인증은 문서 상단의 DB 세션 정책을 따른다.
 기존 Prisma 스키마와 migration 변경 없음. 모델별 저장 whitelist 및 UNIQUE/부분 성공 보존 유지.
 실제 HTTP/추론/Gemini/FE 확장/heatmap 저장/SCREEN crop/큐·재시도/quota 구현 없음.
 
@@ -544,6 +548,13 @@ Railway 검증에는 공개 BE URL, 프로젝트/서비스/환경, 접근 권한
 AI 환경변수와 프록시 timeout 설정, 승인된 테스트 이미지가 필요하다.
 Railway 주소·권한을 받기 전에는 로컬 검증을 Railway 검증으로 보고하지 않는다.
 
+## Gemini 비동기 요약 (Issue #7)
+
+기존 POST 응답 형식과 상태 코드는 유지한다. CuRe/TruFor 결과를 저장한 뒤 요약 작업을 등록하고 반환한다. Gemini 호출은 HTTP 요청에서 수행하지 않는다. 전체 모델 실패의 기존 503 응답도 유지하지만, 저장된 실패 결과는 요약할 수 있다. 레거시 단일 모델 Provider 결과는 요약 대상에서 제외한다.
+
+### GET `/api/analysis/{analysisId}/summary`
+
+Body 없음. analysisId는 UUID. 현재 개발용 인증 생략 정책을 유지하며 `development-user` 기록만 조회한다. 인증 미들웨어/Guard가 적용되면 서버가 설정한 `request.user.id`로 조회한다. 인증 복원은 별도 작업이다.
 ## PB-23 보완 (2026-10-19, 이전 멱등성 제거 설명을 대체)
 
 선택적 `Idempotency-Key` 헤더를 지원한다. 1~128자의 공백 없는 ASCII 문자열이며
@@ -602,7 +613,7 @@ DB suite까지 포함한 `npm test -- --runInBand`를 실행한다. 일반 npm t
 ## Issue #13 — POST /api/analysis — TEXT
 
 `Content-Type: application/json`으로 다음을 전송한다. IMAGE multipart 요청과 응답은 유지한다.
-현재 TEXT 요청은 JWT Bearer가 필요하며 인증된 사용자의 ID를 사용합니다.
+임시 사용자 development-user는 그대로 사용하며 실제 인증은 이번 범위가 아니다.
 
 ```json
 { "type": "TEXT", "text": "  이 메시지가 의심스러워요.  " }
@@ -632,6 +643,242 @@ HTTP 202 응답 예시:
 }
 ```
 
+## 이미지 분석 비동기 요약 조회
+
+`GET /api/analysis/{analysisId}/summary`는 기존 UUID, JWT, 소유권 및 만료 정책을 따릅니다.
+200 ANALYSIS200은 요약 상태 조회 성공입니다. UUID 오류는 400 COMMON400, 인증 실패는 401 AUTH401,
+없거나 다른 사용자 소유이거나 만료된 기록은 404 COMMON404, 내부 오류는 500 COMMON500입니다.
+
+| 필드 | 타입 | 설명 |
+| --- | --- | --- |
+| analysisId | UUID | 분석 ID |
+| summaryStatus | PENDING / COMPLETED / FAILED / null | 비활성화·미등록은 null |
+| summary | string 또는 null | 신규 결과는 상단 설명 2~3문장 |
+| detailedReasons | { type, title, description }[] | type은 GENERATION 또는 MANIPULATION. 검증 근거가 있는 모델별 최대 1개, 총 최대 2개 |
+| actionGuides | { title, description }[] | 신규 완료 결과에는 서로 다른 대응 수칙 3개 |
+| reassurance | string 또는 null | 신규 완료 결과의 안심 조언 1~2문장 |
+| summaryModel | string 또는 null | 기존 모델 메타데이터 |
+| summarizedAt | ISO 8601 또는 null | 요약 완료 시각 |
+
+FE 응답 예시와 상태별 렌더링은 [#35 이미지 상세 화면 연동](#issue-35--최초-이미지-분석-상세-화면-연동)을 참고합니다.
+
+### 설정 및 Worker 운영
+
+1. 기존 요약 작업 migration과 `20261125070000_image_summary_detail`을 배포 절차에 따라 앱 배포 전에 적용합니다. 신규 컬럼은 nullable JSONB이며 기존 완료 요약에는 재호출이나 일괄 변환이 필요하지 않습니다.
+2. 서버 환경에 GEMINI_API_KEY 및 GEMINI_MODEL을 설정한다. 키를 앱/로그/저장소에 노출하지 않는다.
+3. GEMINI_SUMMARY_ENABLED=true로 켠다. 환경변수 누락 시 기본 비활성화이며 기존 `.env`는 자동 변경하지 않는다. enabled 상태에서 키/모델이 없으면 작업은 재시도 없이 FAILED가 된다.
+4. Nest 앱과 함께 Worker가 실행된다. GEMINI_TIMEOUT_MS=15000, GEMINI_SUMMARY_POLL_MS=1000, GEMINI_SUMMARY_CONCURRENCY=1(프로세스당 최대 8), GEMINI_SUMMARY_MAX_ATTEMPTS=3(최대 10), GEMINI_SUMMARY_RETRY_MS=5000. 양의 정수 설정이며 재시도 간격은 지수 증가한다. SDK 자체 재시도는 끈다.
+
+`analysis_summary_jobs`의 analysisId PK/FK로 중복 작업을 막는다. PENDING/RUNNING/COMPLETED/FAILED, attempts, nextRunAt, leaseUntil, leaseToken, lastErrorCode, 생성/수정 시각을 저장한다. 기존 summaryStatus는 공개 요약 상태이며 RUNNING 작업도 PENDING으로 보인다.
+
+모델 결과 저장과 작업 등록은 **서로 다른 트랜잭션**이다. 등록 실패는 성공한 이미지 분석을 실패시키지 않으며 코드만 로그에 남긴다. Worker는 요약 미등록 완료/실패 모델 결과를 주기적으로 검색하여 등록 공백을 복구한다. 등록 시 summaryStatus=PENDING과 작업 생성은 한 트랜잭션이다. 이전 미요약 기록도 보관기간 내에서 자동 등록된다.
+
+`FOR UPDATE SKIP LOCKED`로 원자적으로 선점한다. lease는 Gemini timeout+30초이며 재시작 시 만료된 RUNNING 작업을 다시 선점한다. leaseToken과 유효기간이 일치하는 Worker만 job 및 Analysis 요약을 같은 트랜잭션에서 저장한다. 이미 완료한 요약은 덮어쓰지 않는다. 5xx/네트워크/timeout은 제한적으로 재시도하고(429는 아래 별도 정책 적용) 설정/인증/형식/모순 오류는 즉시 실패한다. 종료 시 호출을 abort하고 작업을 재예약한다. 강제 종료나 DB 장애는 lease 복구로 처리한다. 여러 프로세스는 개별 동시성 제한을 가지며 전체 호출 수는 프로세스 수에 비례한다.
+
+Gemini에는 모델 상태·판정·표시 점수, 종합 판정 Enum, 저장된 근거와 모델 판정이 일치할 때만 허용 근거 코드를 전달합니다. 근거 원문, 모델명·버전, 모델별 분석 한계, 내부 임계값 및 사용자 데이터는 입력에서 제외합니다. Gemini는 입력에 맞는 정형 설명과 대응 수칙을 선택합니다. 서버는 JSON 구조, 판정 일치, 근거 유형과 문구의 조합, 대응 수칙 중복, 허용 문구를 검증합니다. 승인된 문구 밖의 수치, 관찰 사실, 모델명, 개인 정보 및 HTML/URL/코드는 저장하지 않습니다.
+
+요약 작업은 모델 결과·이미지 처리 상태를 변경하지 않는다. 요약은 기존 expiresAt을 따른다. 만료된 기록 조회는 404, 처리 전 만료 작업은 FAILED가 된다. 기존 자동 삭제 미구현 정책은 유지한다. Gemini 요청은 재시작/lease 만료로 중복 호출될 수 있지만 DB 완료 저장은 멱등적이다. abort는 외부 서비스 처리/과금 중단을 보장하지 않는다.
+
+실제 Gemini 호출 검증은 키/모델을 별도 설정한 개발 환경에서 진행한다. 자동화 테스트는 Mock Client이며 실제 AI/Gemini 연동 검증과 구분한다.
+
+### Gemini 장애 진단·재시도·관리자 복구 보완
+
+호출 로그에는 실제 SDK 호출에 사용한 모델, timeoutMs, durationMs, HTTP status, 내부 오류 코드와 고정된 오류 메시지 분류(reason)를 기록한다. 공급자의 임의 오류 메시지는 개인정보·키·본문을 포함할 수 있어 출력하지 않는다. 알려진 메시지만 `model_overloaded`, `quota_or_rate_limit`, `model_unavailable`, `upstream_timeout`으로 분류하고 나머지는 `upstream_message_omitted`로 표시한다. 모델명도 허용된 Gemini 모델명 형식만 출력한다. 정상 호출도 소요 시간을 기록한다.
+
+5xx(503/504 포함)·네트워크·timeout은 동일한 DB 작업을 재예약한다. 재시도 간격은 `min(RETRY_MAX_MS, RETRY_MS × 2^(attempts-1))`의 50~100% equal jitter이다. 기본 최대 간격은 GEMINI_SUMMARY_RETRY_MAX_MS=300000. attempts 상한·leaseToken fencing·선점 잠금은 유지하며 SDK 내부 재시도는 비활성화한다. 401/403 및 기타 영구 오류는 즉시 FAILED.
+
+429는 `GEMINI_RATE_LIMIT`으로 구분한다. GEMINI_SUMMARY_RATE_LIMIT_POLICY=fail이 기본값이며 관리자에게 quota 확인을 맡긴다. 일시적 rate limit에 재시도가 필요하면 `retry`로 명시하고 GEMINI_SUMMARY_RATE_LIMIT_RETRY_MS=60000의 별도 cooldown+backoff+jitter를 사용한다. 동일 총 시도 횟수/최대 간격 상한을 적용한다. 이 정책은 quota를 늘리거나 우회하지 않으며 SDK Retry-After를 자동 적용하지 않는다.
+
+**이미지·DB 없는 단독 테스트** (API 사용량 발생, 자동 재시도 없음):
+
+```bash
+npm run build
+npm run gemini:smoke
+```
+
+현재 `.env`의 GEMINI_API_KEY/GEMINI_MODEL/GEMINI_TIMEOUT_MS로 고정된 공개 인사말만 보낸다. Nest/Worker/Prisma를 실행하지 않는다. 성공 여부·모델·소요시간·응답 글자 수 또는 안전한 오류 분류만 출력한다. 성공해도 실제 구조화된 요약 응답까지 검증한 것은 아니다. 키·사용자 데이터·응답 원문을 출력하지 않는다.
+
+**관리자 실패 작업 복구** (서버/DB 접근 권한이 있는 운영자만 실행):
+
+```bash
+npm run build
+npm run summary:recover -- <analysisId> --confirm
+```
+
+원인(모델·quota·서비스 가용성)을 확인한 뒤 대상 ID 하나만 명시한다. Worker를 시작하거나 Gemini를 직접 호출하지 않고 DB 작업을 PENDING으로 재등록한다. Worker 활성화 상태가 필요하다. job=FAILED 및 summaryStatus=FAILED, 모델 저장 완료, 미만료 기록만 허용한다. 기존 작업 행을 재사용하고 attempts=0, nextRunAt=현재로 초기화하며 lease·오류 코드를 지운다. job+Analysis 갱신은 단일 트랜잭션으로 처리한다. 동시 관리자 복구는 하나만 성공하고 RUNNING/PENDING/COMPLETED/만료/상태 불일치는 거부한다. 이전 Worker의 토큰은 완료 저장을 할 수 없다. CuRe/TruFor 및 POST 응답은 변경하지 않는다. 이전 실패 상세는 복구 전에 운영 로그로 확인한다(별도 영구 이력 테이블은 추가하지 않음).
+
+이번 보완에는 Prisma 스키마 변경이나 추가 Migration이 없다.
+
+
+이번 로컬 단독 호출 검증: 설정된 `gemini-3.8-flash`, timeout 30000ms로 공개 인사말 요청을 1회 수행하여 성공했다(약 19.6초, 응답 5자). 이는 단독 연결 확인이며 운영 안정성 또는 실제 모델 결과의 구조화된 요약 성공 검증은 아니다. HTTP timeout과 요약 검증 timeout은 같은 설정을 사용한다. 현재 `.env`는 보완 작업에서 변경하지 않았다.
+
+DB 선점 SQL은 `CURRENT_TIMESTAMP AT TIME ZONE 'UTC'`로 TIMESTAMP(3) 예약/lease와 비교한다. 새 작업의 nextRunAt/createdAt도 명시적으로 UTC Date를 사용한다. PostgreSQL 세션이 Asia/Seoul인 환경에서 재시도 대기를 건너뛰거나 lease가 9시간 어긋나던 문제를 방지한다. 기존 데이터는 일괄 수정하지 않았으므로 이전 실패 작업은 관리자 복구 명령으로 재등록한다.
+
+### 요약 판정 검증 진단
+
+`SUMMARY_CONTRADICTION` 로그의 `diagnostic`에는 고정된 모델/조건 코드만 기록한다. 예: `generation:OPPOSITE_DECISION`, `manipulation:MISSING_SUSPICION`, `generation:MISSING_UNCERTAINTY`, `manipulation:MISSING_FAILURE`, `manipulation:MISSING_NOT_REQUESTED`, `generation:MISSING_MODEL_EXPLANATION`. 요약 원문·사용자 데이터는 출력하지 않는다. 기존 DB 오류 코드와 공개 API는 유지한다.
+
+생성/인공지능/AI로/CuRe, 변조/조작/합성/TruFor 표현을 인식하고 관련 절 전체를 검사한다. 의심/가능성이 있음/징후·흔적 감지, 판단 어려움/불분명/판단할 수 없음, 신호·흔적 없음/발견되지 않음 등 동의어를 허용한다. FAILED는 실제 분석 실패 설명을, 미요청은 미분석 설명을 요구한다. 뒤 문장에서 판정을 뒤집거나 실패를 정상 결과로 서술하면 차단한다. 프롬프트는 두 모델을 주어가 명확한 별도 문장으로 설명하도록 요청한다. 규칙 기반 검증이므로 모든 자연어 표현을 이해하는 검증은 아니며, 허용되지 않은 표현은 원문 대신 diagnostic으로 확인해 회귀 테스트와 함께 보완한다.
+
+
+## Issue #89 분석 결과 조회 및 비동기 요약 마무리
+
+### GET `/api/analysis/{analysisId}`
+
+analysisId는 path UUID다. 기존 개발용 인증 상태를 유지하며 요청 사용자 또는 임시 사용자
+`development-user`의 보관 기한 내 결과만 조회한다.
+200 ANALYSIS200, 잘못된 UUID는 400 COMMON400, 없는/다른 사용자/만료된 기록은 404 COMMON404,
+DB 오류는 500 COMMON500으로 기존 공통 envelope를 사용한다.
+
+```bash
+curl http://localhost:3000/api/analysis/00000000-0000-4000-8000-000000000001
+```
+
+```json
+{
+  "isSuccess": true,
+  "code": "ANALYSIS200",
+  "message": "분석 결과 조회에 성공했습니다.",
+  "result": {
+    "analysisId": "00000000-0000-4000-8000-000000000001",
+    "type": "IMAGE",
+    "status": "COMPLETED",
+    "aiGenerationScore": 80,
+    "aiRiskLevel": null,
+    "reasons": [{ "description": "[MOCK] CuRe 고정 가상 분석 근거" }],
+    "modelVersion": "CuRe-mock-v0.2",
+    "errorCode": null,
+    "createdAt": "2026-10-15T00:00:00.000Z",
+    "completedAt": "2026-10-15T00:00:01.000Z",
+    "expiresAt": "2026-10-16T00:00:00.000Z",
+    "models": {
+      "status": "COMPLETED",
+      "generation": {
+        "status": "SUCCEEDED",
+        "modelName": "CuRe",
+        "modelVersion": "CuRe-mock-v0.2",
+        "policyVersion": "mock-pilot-v0.2",
+        "displayScore": 80,
+        "decision": "AI_GENERATED_SUSPECTED",
+        "reasons": [{ "description": "[MOCK] CuRe 고정 가상 분석 근거" }],
+        "limitations": ["MOCK 응답이며 실제 AI 분석 결과가 아닙니다."],
+        "errorCode": null,
+        "retryable": null
+      },
+      "manipulation": null
+    },
+    "overallResult": {
+      "decision": "GENERATION_OR_MANIPULATION_SUSPECTED",
+      "decisionLabel": "위험",
+      "policyVersion": "image-overall-v1",
+      "suspectedKinds": ["generation"],
+      "uncertainKinds": ["manipulation"]
+    }
+  }
+}
+```
+
+예시는 CuRe만 저장된 결과다. 현재 공개 POST는 두 모델을 요청하며 TruFor도 같은 projection으로 반환한다.
+기존 POST result의 모든 필드를 유지하고 기존 ImageModelsPublicResultDto를 models로 재사용한다.
+overallResult는 기존 정책·enum으로 저장된 모델 판정에서 재계산하며 평균/합산 점수를 만들지 않는다.
+레거시/모델 결과 미저장 분석은 models=null, overallResult는 INCONCLUSIVE다.
+내부 DB 모델 ID·userId·requestHash·rawScore·localization은 공개하지 않는다.
+진행 중 및 실패한 분석도 보관 기한 내에서 조회할 수 있다.
+배포 DB 변경은 별도 배포 절차로 적용합니다.
+
+### 요약 처리 및 #98 역할 분리
+
+분석 결과 트랜잭션 완료 → 요약 작업 및 summaryStatus=PENDING 별도 등록 → POST 202 반환.
+Gemini 네트워크 호출은 Worker에서 실행합니다. 검증에 성공하면 summaryStatus=COMPLETED, summary, summaryDetail, summaryModel, summarizedAt을 작업 완료와 같은 트랜잭션에서 저장합니다.
+영구 오류 또는 재시도 소진 시 FAILED와 null 요약 필드를 저장한다.
+기존 503/504·네트워크·타임아웃 재시도, 횟수 상한·지연·jitter 환경변수 정책을 유지한다.
+작업 PK와 원자적 claim, leaseToken fencing으로 중복 완료를 차단하고 서버 재시작 시 만료 lease를 회수한다.
+Gemini 실패는 모델 결과·분석 상태·errorCode·completedAt을 변경하지 않는다.
+
+분석 상세 GET은 저장된 요약과 상태를 함께 반환한다. 기존 `GET /api/analysis/{analysisId}/summary`도 같은 요약 필드를 제공하며 구형 클라이언트의 폴링을 지원한다.
+이 경로의 COMPLETED summary 응답은 #98의 요약본 상세 조회와 기능이 겹친다.
+#98은 요약 기록 목록·요약본 상세·최근 3건 API, 페이지네이션/정렬/소유권 및 보관 정책을 정하고,
+기존 /summary와의 호환·재사용·이관 방식을 확정해야 한다. 이번 작업에는 History API를 추가하지 않는다.
+
+### 검증
+
+- 새 상세 GET: 성공·모델별 결과·기존 필드·내부 데이터 비노출·UUID·404·DB 오류·진행/실패 상태·Swagger.
+- 격리 PostgreSQL: POST→Prisma 저장→GET 결과 일치, 요약 PENDING→COMPLETED/FAILED,
+  실제 Client 검증 경로를 통한 503 및 timeout, 요약 실패 후 분석 GET 응답 불변.
+- 기존 테스트: 503/504 재시도와 소진·네트워크·중복 선점/완료·등록 복구·서버 재시작 lease 회수.
+- Gemini 외부 통신은 테스트 대역으로 대체하며 실제 유료 서비스는 호출하지 않는다.
+
+
+## Issue #97 위험도·근거·대응 안내 정규화
+
+#89 GET 상세 조회·Gemini 비동기 요약을 유지한다. POST 필드와 상태 코드는 유지하고,
+합의한 신규 필드 `GET result.guides: string[]`만 추가한다.
+모델 이름은 기존 modelName(CuRe/TruFor)을 유지하며 model 별칭은 추가하지 않는다.
+종합 판정의 기존 enum도 유지한다. FE에서 SUSPECTED는 아래 기존 의심 판정값을 의미한다.
+
+| FE 의미 | overallResult.decision | 조건 |
+| --- | --- | --- |
+| SUSPECTED | GENERATION_OR_MANIPULATION_SUSPECTED | 성공 모델 중 하나라도 의심 |
+| INCONCLUSIVE | INCONCLUSIVE | 의심 신호 없이 실패·미요청·판단 불가 모델 존재 |
+| NO_CLEAR_SIGNAL | NO_CLEAR_SIGNAL | 두 모델 모두 성공하고 신호 없음 |
+
+모델 점수를 평균·합산하지 않는다. overallResult는 생성·변조 신호의 종합 판정이며
+aiRiskLevel은 기존 Provider의 별도 위험도 필드다. 위험 등급 정책 미확정 시 null을 유지한다.
+AI 생성 가능성과 displayScore/aiGenerationScore는 사기 확률이 아니다.
+null 점수는 0점이 아니며 null 위험도는 안전 판정이 아니다.
+
+POST/GET 기존 reasons는 null을 유지하되, 배열이면 빈 항목과 중복을 제거한다.
+GET 모델별 reasons/limitations는 없으면 []로 반환하고 공백을 정리한 뒤 중복을 제거한다.
+같은 문구라도 다른 모델의 근거는 각 모델에 유지하며 한 모델의 점수·근거를 다른 모델에 합치지 않는다.
+모델 실패 시 status/errorCode를 보존하고 decision/displayScore=null, reasons=[]로 표시한다.
+limitations는 제공된 한계를 정리해 유지하며 빈 배열을 분석 한계가 없다는 뜻으로 표시하지 않는다.
+원본 저장 데이터와 Provider 응답·내부 AI 판정 규칙은 변경하지 않는다.
+
+### GET 표시용 응답 예시 (result 일부)
+
+```json
+{
+  "aiRiskLevel": null,
+  "overallResult": {
+    "decision": "GENERATION_OR_MANIPULATION_SUSPECTED",
+    "decisionLabel": "위험",
+    "policyVersion": "image-overall-v1",
+    "suspectedKinds": ["generation"],
+    "uncertainKinds": []
+  },
+  "guides": [
+    "사진이나 정보의 출처를 확인해 주세요.",
+    "공유하기 전에 다른 자료와 비교해 주세요.",
+    "관련 기관의 공식 홈페이지나 전화로 확인해 주세요."
+  ]
+}
+```
+
+INCONCLUSIVE 안내: “현재 분석만으로는 판단하기 어렵습니다.”,
+“원본 사진이나 추가 자료를 확인해 주세요.”
+NO_CLEAR_SIGNAL 안내: “뚜렷한 의심 신호는 발견되지 않았습니다.”,
+“원본 사진이거나 안전한 정보라는 뜻은 아닙니다.”
+실패 모델이 있으면 AI 생성/이미지 변조 분석 실패와 판단할 수 없다는 안내를 덧붙인다.
+판단 근거와 대응 안내는 구분하며 만들어 낸 근거를 reasons에 넣지 않는다.
+
+Gemini summaryStatus(PENDING/COMPLETED/FAILED)는 요약 작업 상태다.
+모델 실행 status와 overallResult 및 guides와 독립적이며 요약 실패를 위험 판정으로 표시하지 않는다.
+분석 상세와 기존 /summary는 같은 summaryStatus를 반환한다.
+
+### FE 합의가 필요한 항목
+
+- modelName과 기존 의심 enum을 그대로 사용한다. model 또는 SUSPECTED로 API 이름을 바꾸려면 별도 계약이 필요하다.
+- aiRiskLevel 등급·색상·경고 수준 매핑은 미확정이다. 기존 값을 임의로 SAFE/CAUTION/DANGER로 변환하지 않는다.
+- null 점수는 미제공, [] 근거는 추가 근거 없음으로 표시하며 안전을 의미하지 않는다.
+- guides는 GET 전용 추가 필드다. POST 후 상세 GET으로 상세·대응 안내와 요약 상태를 함께 조회한다.
+- 고령층 대상 문구의 최종 UX 검토와 표시 순서는 FE/기획에서 확인한다.
+
+## 사진 후보 선택 후 분석 (Issue #23)
+
+기존 즉시 분석과 별개로 `POST /api/analysis/image-uploads`로 후보를 추출한 뒤,
+`POST /api/analysis/image-uploads/{uploadId}/analyses`에 elementId 한 개를 전송한다.
+선택 전에는 AI 분석을 호출하지 않는다. GET 상세 응답에는 nullable `photoSelection`이 추가된다.
+요청·응답, 좌표 기준, 제한, migration 및 탐지 정확도 한계는 [사진 요소 선택 명세](../PHOTO-ELEMENT-SELECTION.md)를 따른다.
 기존 Prisma Analysis를 재사용하며 id는 Prisma UUID 기본값이다. createdAt/updatedAt을 같은 시각으로
 생성하고 expiresAt은 생성 시각 + 30×24시간으로 고정한다. IMAGE 보관 설정과 독립적이다.
 updatedAt은 Prisma @updatedAt으로 후속 Prisma 수정에 맞춰 갱신한다. 직접 SQL 갱신에는 이 기능이 적용되지 않는다.
@@ -684,25 +931,101 @@ HTTP 모드의 TEXT 요청도 기존 POST application/json 및 HTTP 202를 유�
 성공 응답의 result.textResult는 native riskScore(0..1/null), scoreScale, scoreMeaning,
 decision, IDs, 버전, quality, processingMs 메타데이터다.
 phishingScore/riskLevel을 만들어 채우거나 IMAGE 점수 컬럼을 사용하지 않는다.
-서버의 text echo/OCR 및 자유문구 evidence/limitations는 DB·공개 재응답에서 제외한다.
-근거의 공개·영구 저장은 마스킹 정책 합의가 남아 있다.
+서버의 text echo/OCR은 DB·공개 재응답에서 제외한다.
+시연 통합 브랜치는 검증된 evidence·limitations 배열을 textResult.evidence 및 textResult.limitations로 저장하고 POST·상세 조회·멱등성 재응답에 포함한다. 기존 기록의 누락 값은 복원하지 않으며 FE는 evidence ?? [] 및 limitations ?? []로 처리한다.
 
 HTTP 모드에서만 TEXT Idempotency-Key를 지원한다. 완료 응답 재사용, 처리 중/충돌/만료 409,
 실패는 기존 BE 오류를 재사용하며 자동 재시도는 없다.
-실제 서버 건강/계약 접속은 성공했지만 첫 분석 요청이 401이어서 성공 E2E는 아직 미검증이다.
+연동 검증에는 이미지 전용 서버와 별개로 직접 텍스트 POST를 제공하는 A.X 배포가 필요하다.
 상세 차이·테스트 구분·실행 방법은 AI-TEXT-INTEGRATION-E2E.md를 따른다.
 
-## Issue #15 최신 POST 계약
+## Issue #43 문자 캡처와 직접 입력
 
-[POST TEXT/OCR 계약](../API-POST-TEXT-OCR.md)을 참고하세요. 과거 기록의 OCR 공개 경로 미연결 설명은 당시 시점 기준이며 현재는 명시적 sourceType 계약으로 연결합니다.
+[POST TEXT/OCR 계약](../API-POST-TEXT-OCR.md)을 참고하세요. TEXT/SCREEN_CROP은 Gemini로 문자만 추출하고 직접 입력과 같은 A.X JSON API를 호출합니다. 캡처는 SCREEN_CROP, ocrUsed=true로 저장합니다. 최초 POST에서는 extractedPhoneNumbers를 반환하며 원문을 저장하지 않아 캡처 재응답에서는 빈 배열을 반환합니다.
 
-### OCR 인증 및 저장 조회 검증
-TEXT·OCR은 개발 환경에서도 JWT Bearer가 필수이며 JWT sub로 저장합니다. IMAGE는 기존 개발 인증 정책을 적용합니다. findActiveTextForUser는 id·userId·TEXT·미만료 조건으로 textResult까지 조회한다. 이 브랜치에는 공개 GET 상세 API가 없어 저장 재조회는 Repository로 검증한다.
+## Issue #35 — 최초 이미지 분석 상세 화면 연동
 
-## Issue #33 — TEXT·OCR 전화번호 추출
+상세 화면을 연 뒤 `GET /api/analysis/{analysisId}`에서 AI 결과를 먼저 표시합니다. 완료된 IMAGE에 적용되는 표시 라벨은 다음과 같습니다. 판정 Enum과 모델별 점수, 재시도 시 저장 결과 병합 기준은 기존과 같습니다.
 
-`POST /api/analysis`의 TEXT·OCR 202 응답에 `result.extractedPhoneNumbers`가 추가됩니다. 최초 응답의 번호를 화면에 보관하고 사용자가 선택할 때 기존 전화번호 분석 API에 전달합니다. 지원 번호, JWT, 미검출, 멱등성 및 연동 예시는 [POST TEXT/OCR 계약](../API-POST-TEXT-OCR.md#33-전화번호-선택-분석)을 참고합니다.
+| overallResult.decision | decisionLabel | 조건 |
+| --- | --- | --- |
+| GENERATION_OR_MANIPULATION_SUSPECTED | 위험 | 성공 모델에서 생성 또는 변조 의심 신호가 확인됨 |
+| INCONCLUSIVE | 주의 | 의심 신호 없이 실패·미요청·판단 불가 모델이 있음 |
+| NO_CLEAR_SIGNAL | 안전 | 두 모델 모두 성공하고 뚜렷한 의심 신호가 없음 |
 
-## Issue #43 — 이미지에서 선택한 텍스트 검사
+안전 라벨은 이번 검사에서 뚜렷한 의심 신호를 확인하지 못했다는 뜻입니다. 실패한 분석은 기존 `status: "FAILED"`, `errorCode`로 먼저 분기하고 위험도 배지를 그리지 않습니다. 모델 전체 실패 시 POST는 기존 `503 ANALYSIS503` 오류로 응답하고, 보관 기간 내 상세 GET은 실패 기록을 조회할 수 있습니다.
 
-화면 또는 갤러리 이미지 전체·선택 영역을 기존 TEXT/SCREEN_CROP multipart로 받습니다. BE는 Gemini OCR 후 AI JSON API를 한 번 호출합니다. AI 응답의 TEXT 출처를 검증한 뒤 외부 응답과 저장 기록에 SCREEN_CROP 및 quality.ocrUsed=true를 적용합니다. 이미지 검사 모드는 변경하지 않습니다. [요청 예시와 배포 정책](../API-POST-TEXT-OCR.md)
+상세 GET의 결과 일부 예시입니다.
+
+```json
+[
+  {"status":"COMPLETED","errorCode":null,"overallResult":{"decision":"GENERATION_OR_MANIPULATION_SUSPECTED","decisionLabel":"위험","policyVersion":"image-overall-v1","suspectedKinds":["generation"],"uncertainKinds":[]}},
+  {"status":"COMPLETED","errorCode":null,"overallResult":{"decision":"INCONCLUSIVE","decisionLabel":"주의","policyVersion":"image-overall-v1","suspectedKinds":[],"uncertainKinds":["manipulation"]}},
+  {"status":"COMPLETED","errorCode":null,"overallResult":{"decision":"NO_CLEAR_SIGNAL","decisionLabel":"안전","policyVersion":"image-overall-v1","suspectedKinds":[],"uncertainKinds":[]}},
+  {"status":"FAILED","errorCode":"ANALYSIS503","overallResult":{"decision":"INCONCLUSIVE","decisionLabel":"판단 불가","policyVersion":"image-overall-v1","suspectedKinds":[],"uncertainKinds":["generation","manipulation"]}}
+]
+```
+
+| 화면 | 응답 필드 |
+| --- | --- |
+| 종합 판정, 색상 및 캐릭터 | `overallResult.decisionLabel`, `overallResult.decision` |
+| 검사 시각 | `completedAt` |
+| AI 생성 판정 및 점수 | `models.generation.decision`, `models.generation.displayScore` |
+| 이미지 변조 판정 및 점수 | `models.manipulation.decision`, `models.manipulation.displayScore` |
+| 상단 설명 | 요약의 `summary` |
+| 분석 근거 | 요약의 `detailedReasons` |
+| 대응 수칙 | 요약의 `actionGuides` |
+| 안심 조언 | 요약의 `reassurance` |
+
+점수가 null이면 점수 미제공으로 표시합니다. 기존 API의 `modelName`, `modelVersion`, 모델 `limitations` 그리고 요약의 `summaryModel`은 호환을 위해 응답에 있으며 화면 표시 대상에서 제외합니다. 별도 종합 점수를 계산해 표시하지 않습니다.
+
+`GET /api/analysis/{analysisId}`의 통합 요약 필드 일부 예시입니다. 기존 상세 필드는 모두 유지합니다. `/summary`는 하위 호환용이며 신규 FE는 호출하지 않습니다.
+
+```json
+{
+  "isSuccess": true,
+  "code": "ANALYSIS200",
+  "message": "분석 결과 조회에 성공했습니다.",
+  "result": {
+    "analysisId": "8c1b24c0-3186-4ee5-a679-74acb055b001",
+    "summaryStatus": "COMPLETED",
+    "summary": "이미지에서 생성이나 변조가 의심되는 신호가 확인되어 주의가 필요합니다. AI 생성 의심 신호가 확인되었습니다. 이미지 변조 의심 신호는 뚜렷하지 않았습니다.",
+    "detailedReasons": [
+      {"type":"GENERATION","title":"AI 생성 의심 신호","description":"AI 생성 분석에서 의심 기준 이상의 점수가 확인되었습니다."}
+    ],
+    "actionGuides": [
+      {"title":"송금과 개인정보 제공 멈추기","description":"요청한 사람과 실제 용도를 확인할 때까지 송금하거나 개인정보를 보내지 마세요."},
+      {"title":"공식 연락처로 확인하기","description":"이미지에 적힌 번호 대신 공식 홈페이지에서 연락처를 찾아 확인하세요."},
+      {"title":"이미지 출처 확인하기","description":"공식 홈페이지의 게시물이나 원본 자료와 비교해 보세요."}
+    ],
+    "reassurance": "서두르지 않아도 됩니다. 판단이 어렵다면 믿을 수 있는 사람과 함께 확인해 보세요.",
+    "summaryModel": "configured-gemini-model",
+    "summarizedAt": "2026-11-25T06:30:00.000Z"
+  }
+}
+```
+
+그 외 상태의 `result` 일부 예시는 다음과 같습니다.
+
+```json
+[
+  {"summaryStatus":"PENDING","summary":null,"detailedReasons":[],"actionGuides":[],"reassurance":null},
+  {"summaryStatus":"FAILED","summary":null,"detailedReasons":[],"actionGuides":[],"reassurance":null},
+  {"summaryStatus":null,"summary":null,"detailedReasons":[],"actionGuides":[],"reassurance":null},
+  {"summaryStatus":"COMPLETED","summary":"기존에 저장된 요약입니다.","detailedReasons":[],"actionGuides":[],"reassurance":null}
+]
+```
+
+PENDING이면 요약 영역만 로딩 상태로 표시합니다. FAILED나 null이면 AI 상세를 계속 표시하고 요약 영역을 생략할 수 있습니다. 기존 COMPLETED는 기존 summary를 표시하며 빈 목록과 null인 조언 영역을 생략합니다. 조회 시 Gemini를 다시 호출하지 않습니다.
+
+신규 FE는 상세 GET 하나만 사용하며 PENDING이면 같은 GET을 재조회합니다. IMAGE 이외에는 요약 상태 및 문자열 필드는 null, 배열은 []입니다. 기존 요약 생성·저장 및 검사 기록 조회는 변경하지 않습니다.
+
+## 이미지 재검사
+
+일반 IMAGE 업로드와 선택한 전체 파일은 IMAGE로 전달한다. BE가 실제로 추출한 사진 영역만 SCREEN_CROP으로 전달한다. 일반 업로드의 촬영 출처는 알 수 없으므로 원본 전용 기준을 추가하지 않는다. TEXT 및 OCR 요청은 기존 형식을 유지한다.
+
+- CuRe-probe-pe-core-l14-336- 계열은 원점수 0.5 이상, STRIDE-weighted-a3f991f22cf6-fb320ab4dc50-v1은 0.9994966983795166 이상을 의심으로 판정한다. 표시용 반올림 점수는 판정에 쓰지 않는다.
+- 재검사 시 AI가 CuRe → C21, STRIDE → TruFor → F203 순으로 실행한다. BE는 실제 전송 바이트의 SHA-256과 요청·분석·요소 ID, 출처를 대조한다. 다른 요청의 응답은 ANALYSIS503으로 거절한다. 각 축의 단계 순서, 버전, 점수와 임계값의 관계, 정책 해시 및 최종 판정을 검증한다.
+- 유효한 경고를 보존한다. 1차 실패는 FAILED와 null을 유지한다. 경고 없이 후속 검사가 누락되거나 검증에 실패하거나 중단되면 SUCCEEDED와 INCONCLUSIVE를 반환한다. 전체 마감 초과는 기존 ANALYSIS503으로 처리한다.
+- 두 분석 POST는 기존 생성 응답 형식을 유지한다. 생성 판정이 바뀌면 aiGenerationScore는 null이다. 분석 상세의 models, overallResult, guides와 기록 상세의 modelResults, Gemini 요약 입력이 동일한 최종 판정을 사용한다. 기록 상세에도 aiGenerationScore를 제공한다. 바뀐 축의 displayScore는 null이며 기존 설명은 제외한다. aiRiskLevel은 별도의 사기 위험도다.
+- 1차 모델 정보와 판정은 보존한다. recheck JSONB에는 검증 및 적용 상태, 출처 유형, 최종 판정, 경고 모델, 단계별 모델·버전·상태·소요 시간만 기록한다. 내부 근거는 공개 응답에 포함하지 않는다.

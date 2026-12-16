@@ -1,3 +1,4 @@
+import { effectiveModel, Reviews } from './image-recheck';
 import { Injectable } from '@nestjs/common';
 import {
   Analysis,
@@ -12,6 +13,7 @@ import {
   ImageModelPublicResultDto,
 } from './image-analysis-v1.dto';
 import { ImageAnalysisResult } from './image-analysis.service';
+import { PhotoSelectionMetadata } from './photo-selection.dto';
 import { TEXT_RETENTION_MS } from './text-analysis.input';
 import { StoredTextRiskResult } from './text-risk.dto';
 
@@ -58,11 +60,22 @@ export class AnalysisRepository {
       },
     });
   }
-  create(userId: string, requestHash: string, expiresAt: Date) {
+  create(
+    userId: string,
+    requestHash: string,
+    expiresAt: Date,
+    photoSelection?: PhotoSelectionMetadata,
+  ) {
     return this.prisma.analysis.create({
       data: {
         userId,
         requestHash,
+        ...(photoSelection
+          ? {
+              photoSelection:
+                photoSelection as unknown as Prisma.InputJsonValue,
+            }
+          : {}),
         expiresAt,
         type: AnalysisType.IMAGE,
       },
@@ -156,7 +169,11 @@ export class AnalysisRepository {
     ]);
   }
 
-  private modelWrites(analysisId: string, result: ImageModelsPublicResultDto) {
+  private modelWrites(
+    analysisId: string,
+    result: ImageModelsPublicResultDto,
+    reviews?: Reviews,
+  ) {
     const models: [ImageModelKind, ImageModelPublicResultDto | null][] = [
       ['GENERATION', result.generation],
       ['MANIPULATION', result.manipulation],
@@ -186,6 +203,9 @@ export class AnalysisRepository {
       }
       // 화이트리스트: rawScore, 이미지/crop, localization, error 원문은 영구 저장하지 않는다.
       const data = {
+        recheck:
+          reviews?.[kind === 'GENERATION' ? 'generation' : 'manipulation'] ??
+          Prisma.DbNull,
         status: value.status,
         displayScore: value.displayScore,
         decision: value.decision,
@@ -213,10 +233,13 @@ export class AnalysisRepository {
     id: string,
     result: ImageModelsPublicResultDto,
     completedAt: Date,
+    reviews?: Reviews,
   ): Promise<Analysis> {
     const generation =
-      result.generation?.status === 'SUCCEEDED' ? result.generation : null;
-    const writes = this.modelWrites(id, result);
+      result.generation?.status === 'SUCCEEDED'
+        ? effectiveModel('generation', result.generation, reviews?.generation)
+        : null;
+    const writes = this.modelWrites(id, result, reviews);
     const saved = await this.prisma.$transaction([
       ...writes,
       this.prisma.analysis.update({
@@ -274,6 +297,7 @@ export class AnalysisRepository {
       where: { id },
       data: {
         summaryStatus: value.status,
+        summaryDetail: Prisma.DbNull,
         summary: value.status === 'COMPLETED' ? value.summary : null,
         summaryModel: value.status === 'COMPLETED' ? value.model : null,
         summarizedAt: value.status === 'COMPLETED' ? value.summarizedAt : null,

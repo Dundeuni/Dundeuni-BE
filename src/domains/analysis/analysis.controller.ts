@@ -1,10 +1,16 @@
+import { AnalysisSummaryRepository } from './analysis-summary.repository';
+import { Request } from 'express';
 import { analysisRequestBody } from './analysis.swagger';
 import { RequestUserGuard } from '../../common/auth/request-user.guard';
-import { Req, UseGuards } from '@nestjs/common';
+import { UseGuards } from '@nestjs/common';
 import { ApiBearerAuth } from '@nestjs/swagger';
 import { AuthenticatedRequest } from '../../common/auth/access-token.guard';
 import {
   Body,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Req,
   Controller,
   HttpCode,
   Post,
@@ -32,6 +38,8 @@ import {
 import { CreateAnalysisDto } from './analysis.dto';
 import { ImageModelsPublicResultDto } from './image-analysis-v1.dto';
 import { AnalysisService } from './analysis.service';
+import { AnalysisSummaryResponseDto } from './analysis-summary.dto';
+import { AnalysisResultResponseDto } from './analysis-result.dto';
 
 function errorSchema(code: string) {
   return {
@@ -52,7 +60,53 @@ function errorSchema(code: string) {
 @UseGuards(RequestUserGuard)
 @UseFilters(ApiErrorFilter)
 export class AnalysisController {
-  constructor(private readonly service: AnalysisService) {}
+  constructor(
+    private readonly service: AnalysisService,
+    private readonly summaries: AnalysisSummaryRepository,
+  ) {}
+
+  @Get(':analysisId')
+  @ApiOperation({
+    summary: '이미지 분석 결과 상세 조회',
+    description:
+      '저장된 분석 및 모델별 결과를 조회합니다. 완료된 이미지의 대표 판정은 위험·주의·안전입니다. 재검사로 판정이 바뀐 축은 표시 점수를 null로 반환합니다. 저장된 구조화 요약도 함께 반환합니다. PENDING이면 동일 API를 재조회합니다.',
+  })
+  @ApiResponse({ status: 200, type: AnalysisResultResponseDto })
+  @ApiResponse({ status: 401, description: 'AUTH401: JWT 인증 실패' })
+  @ApiResponse({ status: 400, description: 'COMMON400: UUID 형식 오류' })
+  @ApiResponse({
+    status: 404,
+    description: 'COMMON404: 없거나 다른 사용자/만료된 기록',
+  })
+  @ApiResponse({ status: 500, description: 'COMMON500: DB/내부 오류' })
+  getResult(
+    @Param('analysisId', new ParseUUIDPipe()) id: string,
+    @Req() request: Request & { user?: { id: string } },
+  ) {
+    return this.service.findOne(request.user?.id ?? 'development-user', id);
+  }
+
+  @Get(':analysisId/summary')
+  @ApiOperation({
+    summary: '이미지 분석 비동기 요약 조회 (하위 호환)',
+    deprecated: true,
+    description:
+      'PENDING, FAILED, 미생성은 요약과 안심 조언이 null이며 상세 배열은 비어 있습니다. 기존 완료 기록의 요약 문자열은 유지됩니다.',
+  })
+  @ApiResponse({ status: 200, type: AnalysisSummaryResponseDto })
+  @ApiResponse({ status: 401, description: 'AUTH401: JWT 인증 실패' })
+  @ApiResponse({ status: 400, description: 'COMMON400: UUID 형식 오류' })
+  @ApiResponse({
+    status: 404,
+    description: 'COMMON404: 없거나 다른 사용자/만료된 기록',
+  })
+  @ApiResponse({ status: 500, description: 'COMMON500: DB/내부 오류' })
+  getSummary(
+    @Param('analysisId', new ParseUUIDPipe()) id: string,
+    @Req() request: Request & { user?: { id: string } },
+  ) {
+    return this.summaries.get(id, request.user?.id ?? 'development-user');
+  }
 
   @Post()
   @HttpCode(202)
@@ -60,7 +114,7 @@ export class AnalysisController {
   @ApiOperation({
     summary: '이미지 또는 텍스트 분석 요청 생성',
     description:
-      'TEXT·OCR은 모든 환경에서 JWT Bearer 필수이며 JWT sub로 저장합니다. IMAGE는 기존 개발용 인증 정책을 따릅니다. IMAGE는 기존 multipart/form-data이며 부분 실패 202, 전체 실패/타임아웃 503입니다. TEXT 직접 입력은 application/json, 화면·업로드 이미지의 전체 또는 선택 영역 문자 검사는 multipart/form-data의 type=TEXT, sourceType=SCREEN_CROP, file입니다. Gemini가 문자만 추출하고 텍스트 AI가 피싱 위험을 판단합니다. IMAGE 모드에서는 OCR을 실행하지 않습니다. JSON TEXT는 sourceType=DIRECT 또는 생략을 지원합니다. 기본 모드는 AI 호출 없이 QUEUED/202이며 TEXT_AI_PROVIDER=http일 때 동기 AI 처리 후 202를 유지합니다. TEXT는 trim 후 5~3,000자, 미리보기 최대 200자만 보관하며 생성 후 30일 만료입니다. 원문은 저장하지 않습니다. URL은 미지원입니다.',
+      'TEXT·OCR은 모든 환경에서 Bearer JWT 및 활성 DB 세션이 필요합니다. IMAGE는 기존 개발용 인증 정책을 따릅니다. IMAGE는 기존 multipart/form-data이며 부분 실패 202, 전체 실패/타임아웃 503입니다. TEXT 직접 입력은 application/json, 화면·업로드 이미지의 전체 또는 선택 영역 문자 검사는 multipart/form-data의 type=TEXT, sourceType=SCREEN_CROP, file입니다. Gemini가 문자만 추출하고 텍스트 AI가 피싱 위험을 판단합니다. IMAGE 모드에서는 OCR을 실행하지 않습니다. JSON TEXT는 sourceType=DIRECT 또는 생략을 지원합니다. 기본 모드는 AI 호출 없이 QUEUED/202이며 TEXT_AI_PROVIDER=http일 때 동기 AI 처리 후 202를 유지합니다. TEXT는 trim 후 5~3,000자, 미리보기 최대 200자만 보관하며 생성 후 30일 만료입니다. 원문은 저장하지 않습니다. URL은 미지원입니다.',
   })
   @ApiConsumes('multipart/form-data', 'application/json')
   @ApiHeader({
@@ -103,7 +157,8 @@ export class AnalysisController {
             aiRiskLevel: {
               type: 'string',
               nullable: true,
-              description: 'Provider 계약 미확정. CAUTION 등, 확정 판정 아님.',
+              description:
+                '기존 Provider 위험도. overallResult와 별개이며 사기 확률이 아닙니다. 정책 미확정 시 null.',
             },
             reasons: {
               type: 'array',
@@ -131,7 +186,7 @@ export class AnalysisController {
               type: 'object',
               nullable: true,
               description:
-                'TEXT AI HTTP 모드의 text-risk-1.0 메타데이터. 원문·OCR·자유문구를 제외. riskScore는 0..1 미보정 분류 점수이며 riskLevel/phishingScore 변환 없음.',
+                'TEXT AI HTTP 모드의 text-risk-1.0 메타데이터. 원문은 제외하며 OCR 출처는 SCREEN_CROP으로 반환합니다. riskScore는 0..1 미보정 분류 점수이며 riskLevel/phishingScore 변환 없음.',
               properties: {
                 contractVersion: { type: 'string', enum: ['text-risk-1.0'] },
                 status: { type: 'string', enum: ['COMPLETED'] },
@@ -160,7 +215,23 @@ export class AnalysisController {
                 modelName: { type: 'string' },
                 modelVersion: { type: 'string' },
                 policyVersion: { type: 'string' },
-                quality: { type: 'object', additionalProperties: true },
+                quality: {
+                  type: 'object',
+                  additionalProperties: true,
+                  properties: {
+                    ocrUsed: {
+                      type: 'boolean',
+                      description: 'BE Gemini OCR을 사용한 캡처는 true',
+                    },
+                    poorOcrConfidence: {
+                      type: 'boolean',
+                      description:
+                        '분류기 반환 값. Gemini가 계산한 신뢰도 수치가 아닙니다.',
+                    },
+                  },
+                },
+                evidence: { type: 'array', items: { type: 'string' } },
+                limitations: { type: 'array', items: { type: 'string' } },
                 processingMs: { type: 'number', minimum: 0 },
               },
             },
@@ -169,7 +240,7 @@ export class AnalysisController {
               maxItems: MAX_EXTRACTED_PHONE_NUMBERS,
               items: { $ref: getSchemaPath(ExtractedPhoneNumberDto) },
               description:
-                'TEXT·OCR 최초 응답에만 발견 순서대로 반환하는 정규화 번호. 미검출 또는 OCR 완료 재응답은 빈 배열. 직접 TEXT 재응답은 입력에서 재추출합니다. 추출 시 APICK을 호출하지 않습니다.',
+                'TEXT·OCR에서 발견 순서대로 반환하는 정규화 번호. 미검출 또는 OCR 완료 재응답은 빈 배열. 직접 TEXT 재응답은 입력에서 재추출합니다. 추출 시 APICK을 호출하지 않습니다.',
             },
             textPreview: {
               type: 'string',
@@ -261,6 +332,12 @@ export class AnalysisController {
         'COMMON400',
         'IMAGE에는 sourceType과 text를 전달할 수 없습니다.',
       );
-    return this.service.create(request.user.id, file, idempotencyKey);
+    return this.service.create(
+      request.user.id,
+      file,
+      idempotencyKey,
+      undefined,
+      request.res?.locals.analysisStartedAt,
+    );
   }
 }

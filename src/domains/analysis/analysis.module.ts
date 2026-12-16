@@ -1,6 +1,28 @@
 import { GeminiOcrClient } from './gemini-ocr.client';
+import { AccessTokenGuard } from '../../common/auth/access-token.guard';
+import {
+  HistoryController,
+  HistoryDeleteController,
+} from './history.controller';
+import {
+  PhotoSelectionController,
+  PhotoSelectionGuard,
+} from './photo-selection.controller';
+import { PhotoSelectionService } from './photo-selection.service';
+import { PhotoRegionDetector } from './photo-region.detector';
+import { AnalysisSummaryRepository } from './analysis-summary.repository';
+import { AnalysisSummaryWorker } from './analysis-summary.worker';
+import { GeminiSummaryClient } from './gemini-summary.client';
+import { HttpModule } from '@nestjs/axios';
+import { PhoneAnalysisController } from './phone-analysis.controller';
+import { PhoneAnalysisService } from './phone-analysis.service';
+import { PhoneAnalysisRepository } from './phone-analysis.repository';
+import { PhoneRiskService } from './phone-risk.service';
+import { ApickPhoneProvider } from './apick-phone.provider';
 import { UploadedImageCleanupInterceptor } from './uploaded-image-cleanup.interceptor';
-import { Module } from '@nestjs/common';
+import { AuthModule } from '../auth/auth.module';
+import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
+import type { Request, Response, NextFunction } from 'express';
 import { ConfigService } from '@nestjs/config';
 import { TextAiWorkflowService } from './text-ai-workflow.service';
 import {
@@ -23,6 +45,8 @@ import {
 
 @Module({
   imports: [
+    HttpModule,
+    AuthModule,
     MulterModule.registerAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService) => {
@@ -36,12 +60,29 @@ import {
       },
     }),
   ],
-  controllers: [AnalysisController],
+  controllers: [
+    HistoryController,
+    HistoryDeleteController,
+    AnalysisController,
+    PhotoSelectionController,
+    PhoneAnalysisController,
+  ],
   providers: [
+    PhotoSelectionGuard,
+    PhotoSelectionService,
+    PhotoRegionDetector,
+    PhoneAnalysisService,
+    PhoneAnalysisRepository,
+    PhoneRiskService,
+    ApickPhoneProvider,
     UploadedImageCleanupInterceptor,
     PrismaService,
     RequestUserGuard,
+    AccessTokenGuard,
     AnalysisService,
+    AnalysisSummaryRepository,
+    AnalysisSummaryWorker,
+    GeminiSummaryClient,
     TextAiWorkflowService,
     GeminiOcrClient,
     {
@@ -59,4 +100,13 @@ import {
     },
   ],
 })
-export class AnalysisModule {}
+export class AnalysisModule implements NestModule {
+  configure(consumer: MiddlewareConsumer) {
+    consumer
+      .apply((_req: Request, res: Response, next: NextFunction) => {
+        res.locals.analysisStartedAt = Date.now();
+        next();
+      })
+      .forRoutes(AnalysisController, PhotoSelectionController);
+  }
+}

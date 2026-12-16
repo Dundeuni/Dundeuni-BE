@@ -8,22 +8,31 @@
     "start": "node dist/main",
     "start:dev": "nest start --watch",
     "start:debug": "nest start --debug --watch",
-    "lint": "eslint \"src/**/*.ts\" --fix",
+    "lint": "eslint \"src/**/*.ts\"",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "test": "jest --config ./test/jest-e2e.json",
     "test:e2e": "jest --config ./test/jest-e2e.json",
     "typecheck": "tsc --noEmit",
     "prisma:generate": "prisma generate",
-    "prisma:migrate": "prisma migrate deploy"
+    "prisma:migrate": "prisma migrate deploy",
+    "gemini:smoke": "node scripts/gemini-smoke.cjs",
+    "summary:recover": "node scripts/recover-summary.cjs",
+    "local:setup": "node scripts/setup-local.cjs",
+    "local:db:stop": "docker compose -f compose.local.yml stop postgres",
+    "test:auth": "jest --config ./test/jest-e2e.json --runInBand --runTestsByPath test/auth.e2e-spec.ts test/auth-postgres.e2e-spec.ts",
+    "lint:fix": "npm run lint -- --fix"
   },
   "dependencies": {
     "@google/genai": "^2.29.0",
+    "@nestjs/axios": "^4.0.1",
     "@nestjs/common": "^11.0.1",
     "@nestjs/config": "^4.0.0",
     "@nestjs/core": "^11.0.1",
+    "@nestjs/jwt": "^11.0.2",
     "@nestjs/platform-express": "^11.0.1",
     "@nestjs/swagger": "^11.0.0",
     "@prisma/client": "^6.19.3",
+    "axios": "^1.21.0",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.14.1",
     "multer": "^2.4.0",
@@ -34,6 +43,7 @@
     "sharp": "^0.34.5"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.5",
     "@nestjs/cli": "^11.0.0",
     "@nestjs/schematics": "^11.0.0",
     "@nestjs/testing": "^11.0.1",
@@ -53,6 +63,7 @@
     "ts-jest": "^29.2.5",
     "ts-loader": "^9.5.2",
     "ts-node": "^10.9.2",
-    "typescript": "^5.7.3"
+    "typescript": "^5.7.3",
+    "typescript-eslint": "^8.76.0"
   }
 }

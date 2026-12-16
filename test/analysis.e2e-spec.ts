@@ -1,3 +1,4 @@
+import { AnalysisSummaryRepository } from '../src/domains/analysis/analysis-summary.repository';
 import { configureAnalysisSwagger } from '../src/domains/analysis/analysis.swagger';
 import { randomUUID } from 'node:crypto';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
@@ -7,6 +8,8 @@ import { Analysis } from '@prisma/client';
 import request from 'supertest';
 import sharp from 'sharp';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { JwtService } from '@nestjs/jwt';
+import { AuthRepository } from '../src/domains/auth/auth.repository';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { AnalysisRepository } from '../src/domains/analysis/analysis.repository';
@@ -15,7 +18,19 @@ import { MockImageAnalysisProvider } from '../src/domains/analysis/mock-image-an
 import { ImageModelsPublicResultDto } from '../src/domains/analysis/image-analysis-v1.dto';
 import { AnalysisUsageService } from '../src/domains/analysis/analysis-usage.service';
 
-const secret = 'test-access-secret';
+const secret = 'test-access-secret-at-least-32-bytes';
+const userId = 'b6969473-5a15-46f9-a68a-bfeab6af7877';
+const sessionId = 'df52c00f-0bfb-4f84-8000-fc3390e51d78';
+const token = new JwtService().sign(
+  { sid: sessionId, tokenUse: 'access' },
+  {
+    secret,
+    subject: userId,
+    issuer: 'dundeuni',
+    audience: 'dundeuni-app',
+    expiresIn: 900,
+  },
+);
 const png = () =>
   Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADElEQVQImWP4//8/AAX+Av5Y8msOAAAAAElFTkSuQmCC',
@@ -26,6 +41,10 @@ describe('IMAGE analysis API', () => {
   let app: INestApplication;
   let rows: Map<string, Analysis>;
   let modelRows: Map<string, ImageModelsPublicResultDto>;
+  const summaries = {
+    enabled: () => false,
+    enqueueSafely: jest.fn().mockResolvedValue(undefined),
+  };
   const provider = { analyze: jest.fn() };
   const usage = { reserveAiUsage: jest.fn(), releaseAiUsage: jest.fn() };
   const repository = {
@@ -36,6 +55,7 @@ describe('IMAGE analysis API', () => {
           userId,
           requestHash,
           idempotencyKey: null,
+          photoSelection: null,
           expiresAt,
           type: 'IMAGE',
           status: 'QUEUED',
@@ -45,6 +65,7 @@ describe('IMAGE analysis API', () => {
           modelVersion: null,
           imageResultStatus: null,
           summary: null,
+          summaryDetail: null,
           summaryStatus: null,
           summaryModel: null,
           summarizedAt: null,
@@ -122,10 +143,30 @@ describe('IMAGE analysis API', () => {
           ({
             JWT_ACCESS_SECRET: secret,
             AI_REQUEST_TIMEOUT_MS: '100',
-            NODE_ENV: 'development',
+            NODE_ENV: 'test',
             ANALYSIS_MAX_FILE_BYTES: '1024',
             ANALYSIS_RETENTION_SECONDS: '86400',
           })[key],
+      })
+      .overrideProvider(AnalysisSummaryRepository)
+      .useValue(summaries)
+      .overrideProvider(AuthRepository)
+      .useValue({
+        findSession: async (id: string) =>
+          id === sessionId
+            ? {
+                id,
+                userId,
+                revokedAt: null,
+                expiresAt: new Date(Date.now() + 60000),
+                user: {
+                  id: userId,
+                  email: 'analysis@example.com',
+                  nickname: '분석',
+                  createdAt: new Date(),
+                },
+              }
+            : null,
       })
       .overrideProvider(PrismaService)
       .useValue({})
@@ -145,6 +186,7 @@ describe('IMAGE analysis API', () => {
     await app.listen(0, '127.0.0.1');
   });
   beforeEach(() => {
+    summaries.enqueueSafely.mockClear();
     rows = new Map();
     modelRows = new Map();
     jest.clearAllMocks();
@@ -159,7 +201,10 @@ describe('IMAGE analysis API', () => {
   afterAll(async () => {
     await app.close();
   });
-  const post = () => request(app.getHttpServer()).post('/api/analysis');
+  const post = () =>
+    request(app.getHttpServer())
+      .post('/api/analysis')
+      .set('Authorization', `Bearer ${token}`);
   const upload = () =>
     post().field('type', 'IMAGE').attach('file', png(), 'sample.png');
 
@@ -275,21 +320,29 @@ describe('IMAGE analysis API', () => {
       .attach('image', png(), 'sample.png')
       .expect(400);
   });
-  it('requires JWT for TEXT sent to the shared multipart endpoint', async () => {
-    await post().field('type', 'TEXT').field('text', 'example').expect(401);
+  it('rejects TEXT with text while unimplemented', async () => {
+    await post().field('type', 'TEXT').field('text', 'example').expect(400);
     expect(provider.analyze).not.toHaveBeenCalled();
   });
-  it('uses the temporary user without an access token', async () => {
+  it('stores the authenticated user instead of the temporary identity', async () => {
     await upload().expect(202);
-    expect([...rows.values()][0].userId).toBe('development-user');
+    expect([...rows.values()][0].userId).toBe(userId);
   });
-  it('rejects invalid access tokens even in development', async () => {
+  it('rejects missing access tokens before any analysis side effects', async () => {
+    await request(app.getHttpServer())
+      .post('/api/analysis')
+      .field('type', 'IMAGE')
+      .attach('file', png(), 'sample.png')
+      .expect(401);
+    expect(repository.create).not.toHaveBeenCalled();
+  });
+  it('rejects invalid access tokens before any analysis side effects', async () => {
     await post()
       .set('Authorization', 'Bearer invalid')
       .field('type', 'IMAGE')
       .attach('file', png(), 'sample.png')
       .expect(401);
-    expect(provider.analyze).not.toHaveBeenCalled();
+    expect(repository.create).not.toHaveBeenCalled();
   });
   it('creates a fresh analysis for each request without a key', async () => {
     const first = await upload().expect(202);
@@ -588,6 +641,22 @@ describe('IMAGE analysis API', () => {
       .field('type', 'IMAGE')
       .attach('file', await sharp(png()).jpeg().toBuffer(), 'test.jpg')
       .expect(202);
+  });
+  it('registers summary only after model persistence without calling Gemini in POST', async () => {
+    provider.analyze.mockImplementation((request, signal) =>
+      new MockImageAnalysisProvider('BOTH_SUCCESS').analyze(request, signal),
+    );
+    const response = await post()
+      .field('type', 'IMAGE')
+      .attach('file', png(), 'image.png')
+      .expect(202);
+    expect(summaries.enqueueSafely).toHaveBeenCalledWith(
+      response.body.result.analysisId,
+    );
+    expect(modelRows.has(response.body.result.analysisId)).toBe(true);
+    expect(repository.completeV1.mock.invocationCallOrder.at(-1)!).toBeLessThan(
+      summaries.enqueueSafely.mock.invocationCallOrder.at(-1)!,
+    );
   });
   it('keeps health API working', async () => {
     await request(app.getHttpServer())

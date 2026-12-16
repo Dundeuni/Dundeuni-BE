@@ -28,7 +28,7 @@ docs/api/               Swagger 미러 API 문서
 ## 기술 스택
 
 - NestJS, TypeScript, PostgreSQL, Prisma
-- JWT Access/Refresh Token, OAuth2
+- JWT Access Token + 회전형 Refresh Token (소셜 OAuth2는 후속 구현)
 - Swagger, class-validator / class-transformer
 - REST 기반 AI 서버 연동, FCM, S3 호환 Object Storage
 - Docker / Docker Compose
@@ -38,22 +38,24 @@ Redis/BullMQ는 분석 요청의 비동기 처리가 실제로 필요해질 때 
 ## 시작하기
 
 ```bash
-npm install
-cp .env.example .env
-npm run prisma:generate
-npm run prisma:migrate
+npm ci
+# Docker Desktop 실행 후 전용 로컬 DB·비밀값·migration 준비
+npm run local:setup
 npm run start:dev
 ```
 
 - Health check: `GET http://localhost:3000/api/health`
 - Swagger: `http://localhost:3000/api/docs`
 
-Analysis의 초기 Prisma schema와 migration이 포함되어 있습니다. PostgreSQL 연결과 실제 JWT_ACCESS_SECRET 및 Analysis 정책 설정 후 실행합니다.
+Auth와 Analysis의 Prisma schema와 migration이 포함되어 있습니다.
+이메일 회원가입·로그인·토큰 갱신·로그아웃·내 정보 조회는 [Auth/User API](docs/api/auth-user.md)를 참고하세요.
+로컬 DB는 127.0.0.1:55432이며 setup은 다른 DB를 변경하지 않습니다.
 
-- 이미지 분석 요청: `POST /api/analysis` (인증 임시 비활성화, multipart IMAGE/file)
+- 이미지 분석 요청: `POST /api/analysis` (Bearer 인증 필수, multipart IMAGE/file)
 - 실제 AI Provider 미연동 상태에서는 `503 / ANALYSIS503`을 반환합니다. Usage는 연동 TODO입니다.
 - 계약과 미확정 정책: [Analysis API](./docs/api/analysis.md)
-- 검증: `npm run build`, `npm run typecheck`, `npm test -- --runInBand`
+- 검증은 `npm run typecheck`, `npm run lint`, `npm run build`, `npm test -- --runInBand` 순서로 실행합니다. ESLint 9는 `src/**/*.ts`를 검사하고 `npm run lint:fix`로만 자동 수정합니다.
+- 외부 AI를 호출하는 테스트는 기본적으로 건너뜁니다. [실제 AI 연동 조건](docs/AI-TEXT-INTEGRATION-E2E.md#실행-방법)을 참고하세요.
 
 ## 협업
 
@@ -77,10 +79,17 @@ P0은 회원가입·로그인, 사용자 프로필, 이미지·텍스트·URL �
 
 직접 입력은 application/json의 `{"type":"TEXT","sourceType":"DIRECT","text":"분석할 메시지"}`로 요청합니다. 기존 JSON의 sourceType 생략은 DIRECT로 유지합니다. 문자 캡처는 multipart/form-data의 `type=TEXT`, `sourceType=SCREEN_CROP`, `file`로 전송하세요. 일반 이미지 생성·변조 분석은 sourceType 없이 `type=IMAGE`, `file`로 요청합니다.
 
-`NODE_ENV=development`에서만 공통 RequestUserGuard가 development-user를 사용합니다. production 및 기타 환경에서는 POST에 JWT Bearer가 필요하며 sub로 저장합니다. 로그인·토큰 발급 기능은 제공하지 않습니다. 자세한 계약은 [POST TEXT/OCR](docs/API-POST-TEXT-OCR.md)을 참고하세요.
+TEXT와 문자 캡처에는 모든 환경에서 로그인한 사용자의 Bearer JWT와 활성 DB 세션이 필요합니다. `TEXT_AI_PROVIDER=http`이면 캡처의 문자를 Gemini로 추출한 후 직접 입력과 동일하게 `AI_SERVICE_BASE_URL`의 `POST /internal/v1/text-analyses`에 JSON으로 전달합니다. 이미지 분석 전용 서버의 상태 확인만으로 텍스트 API 지원을 판단할 수 없습니다.
 
-### [#43](https://github.com/Dundeuni/Dundeuni-BE/issues/43) 이미지 문자 검사
+문자 캡처에는 기존 `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_TIMEOUT_MS`를 사용합니다. 이미지 요약 활성화 설정과 독립적으로 동작합니다. 일반 IMAGE 요청에는 자동 OCR을 추가하지 않습니다. [요청 형식과 데이터 보관 정책](docs/API-POST-TEXT-OCR.md)을 확인하세요.
 
-화면·갤러리에서 텍스트 검사를 선택하면 기존 `POST /api/analysis`에 JPEG/PNG를 `type=TEXT`, `sourceType=SCREEN_CROP`으로 보냅니다. BE의 Gemini가 문자만 추출하고 AI의 기존 JSON 텍스트 API가 피싱 위험을 평가합니다. 사진 검사와 직접 입력은 OCR을 호출하지 않습니다.
+### STRIDE와 이미지 재검사
 
-`TEXT_AI_PROVIDER=http`, `AI_SERVICE_BASE_URL`, 서비스 토큰, `GEMINI_API_KEY`, `GEMINI_MODEL`을 설정합니다. Node.js 20 이상이 필요합니다. 배포 순서, 외부 전송 주의사항, 실패 처리 및 예시는 [TEXT/OCR 계약](docs/API-POST-TEXT-OCR.md)을 참고하세요.
+먼저 `20261216010000_image_model_recheck` 마이그레이션을 적용하고 Prisma Client를 생성한다. 기존 행의 `recheck`는 NULL이며 재검사 설정을 바꿔도 과거 판정은 유지된다.
+
+- 기본값은 `DUNDEUNI_RECHECK=0`이다. 1차 STRIDE 판정은 이 설정과 무관하게 지원한다.
+- AI 서버에서 재검사를 별도로 활성화한다. BE에는 승인된 정책의 SHA-256을 소문자 16진수 64자리로 `DUNDEUNI_RECHECK_POLICY_SHA256`에 설정하고 `DUNDEUNI_RECHECK=1`로 재시작한다. 예시 응답의 테스트 해시는 사용하지 않는다.
+- 기존 multipart에 필드를 추가하지 않는다. 활성화하면 요청 시작부터 9초와 `AI_REQUEST_TIMEOUT_MS` 중 짧은 시간을 적용한다. 응답이 도착하지 않으면 기존 분석 오류로 처리한다. 응답 내 후속 단계만 중단되면 경고가 없는 해당 축을 미확정으로 표시한다.
+- 정책 해시가 없거나 다르면 후속 WARNING과 CLEAR를 신뢰하지 않는다. AI 서버가 재검사 근거를 보내지 않아도 1차 경고는 유지하며 무경고는 미확정으로 처리한다.
+
+[이미지 분석 API의 판정 및 저장 규칙](docs/api/analysis.md#이미지-재검사)

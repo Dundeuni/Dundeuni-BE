@@ -1,16 +1,34 @@
+import { effectiveModel } from './image-recheck';
+import { publicSummary } from './image-summary-content';
+import { AnalysisSummaryRepository } from './analysis-summary.repository';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Analysis } from '@prisma/client';
+import { Analysis, AnalysisModelResult } from '@prisma/client';
+import { AnalysisResultResponseDto } from './analysis-result.dto';
+import { ImageModelPublicResultDto } from './image-analysis-v1.dto';
+import { calculateOverallResult } from './image-analysis-policy';
+import {
+  normalizeReasons,
+  normalizeTexts,
+  resultGuides,
+} from './analysis-result.normalizer';
 import { createHash, randomUUID } from 'node:crypto';
 import { extname } from 'node:path';
 import sharp = require('sharp');
 import { ApiError } from '../../common/http/api-error';
 import { AnalysisRepository } from './analysis.repository';
+import { PhotoSelectionMetadata } from './photo-selection.dto';
 import { AnalysisUsageService } from './analysis-usage.service';
 import { ImageAnalysisService } from './image-analysis.service';
 import { extractPhoneNumbers } from './phone-number-extraction.service';
 import { normalizeTextInput } from './text-analysis.input';
 import { TextAiWorkflowService } from './text-ai-workflow.service';
+
+const IMAGE_DETAIL_LABELS = {
+  GENERATION_OR_MANIPULATION_SUSPECTED: '위험',
+  INCONCLUSIVE: '주의',
+  NO_CLEAR_SIGNAL: '안전',
+} as const;
 
 @Injectable()
 export class AnalysisService {
@@ -20,6 +38,7 @@ export class AnalysisService {
     private readonly imageAnalysis: ImageAnalysisService,
     private readonly usage: AnalysisUsageService,
     private readonly config: ConfigService,
+    @Optional() private readonly summaries?: AnalysisSummaryRepository,
     @Optional() private readonly textAi?: TextAiWorkflowService,
   ) {}
 
@@ -75,7 +94,10 @@ export class AnalysisService {
     userId: string,
     file: Express.Multer.File | undefined,
     idempotencyKey?: string,
+    photoSelection?: PhotoSelectionMetadata,
+    startedAt = Date.now(),
   ) {
+    const recheck = this.config.get('DUNDEUNI_RECHECK') === '1';
     try {
       if (
         idempotencyKey !== undefined &&
@@ -101,7 +123,12 @@ export class AnalysisService {
       const claim =
         idempotencyKey === undefined
           ? {
-              analysis: await this.repository.create(userId, hash, expiresAt),
+              analysis: await this.repository.create(
+                userId,
+                hash,
+                expiresAt,
+                photoSelection,
+              ),
               claimed: true,
             }
           : await this.repository.claim(
@@ -172,18 +199,28 @@ export class AnalysisService {
         const result = await this.imageAnalysis.analyze(file, {
           file,
           analysisId: analysis.id,
-          elementId: randomUUID(),
+          elementId: photoSelection?.elementId ?? randomUUID(),
           requestId: randomUUID(),
-          sourceType: 'IMAGE',
+          sourceType:
+            photoSelection?.selectionType === 'PHOTO_REGION'
+              ? 'SCREEN_CROP'
+              : 'IMAGE',
+          recheck,
           models: 'ALL',
-          deadlineAt: new Date(Date.now() + timeoutMs).toISOString(),
+          deadlineAt: new Date(
+            recheck
+              ? startedAt + Math.min(9000, timeoutMs)
+              : Date.now() + timeoutMs,
+          ).toISOString(),
         });
         if ('format' in result) {
           analysis = await this.repository.completeV1(
             analysis.id,
             result.models,
             result.completedAt,
+            result.reviews,
           );
+          await this.summaries?.enqueueSafely(analysis.id);
           if (result.models.status === 'FAILED') {
             modelFailureSaved = true;
             throw new ApiError(
@@ -226,8 +263,79 @@ export class AnalysisService {
       );
     } finally {
       // 메모리 업로드만 사용한다. 응답/실패 경로 모두 원본 버퍼를 정리한다.
-      file?.buffer.fill(0);
+      if (Buffer.isBuffer(file?.buffer)) file.buffer.fill(0);
     }
+  }
+
+  async findOne(
+    userId: string,
+    id: string,
+  ): Promise<AnalysisResultResponseDto> {
+    const row = await this.repository.findWithModelResults(id);
+    if (!row || row.userId !== userId || row.expiresAt <= new Date())
+      throw new ApiError(404, 'COMMON404', '분석 기록을 찾을 수 없습니다.');
+    const generation = this.publicModel(
+      row.modelResults.find((model) => model.kind === 'GENERATION'),
+    );
+    const manipulation = this.publicModel(
+      row.modelResults.find((model) => model.kind === 'MANIPULATION'),
+    );
+    const overallResult = calculateOverallResult(generation, manipulation);
+    return {
+      isSuccess: true,
+      code: 'ANALYSIS200',
+      message: '분석 결과 조회에 성공했습니다.',
+      result: {
+        ...this.response(row).result,
+        textResult: row.textResult ?? null,
+        textPreview: row.textPreview ?? null,
+        photoSelection: row.photoSelection ?? null,
+        models:
+          row.imageResultStatus === null
+            ? null
+            : {
+                status: row.imageResultStatus,
+                generation,
+                manipulation,
+              },
+        overallResult:
+          row.type === 'IMAGE' &&
+          row.status === 'COMPLETED' &&
+          (row.imageResultStatus === 'COMPLETED' ||
+            row.imageResultStatus === 'PARTIAL_FAILED') &&
+          (generation?.status === 'SUCCEEDED' ||
+            manipulation?.status === 'SUCCEEDED')
+            ? {
+                ...overallResult,
+                decisionLabel: IMAGE_DETAIL_LABELS[overallResult.decision],
+              }
+            : overallResult,
+        guides: resultGuides(overallResult, generation, manipulation),
+        ...publicSummary(row),
+      },
+    };
+  }
+  private publicModel(
+    row: AnalysisModelResult | undefined,
+  ): ImageModelPublicResultDto | null {
+    if (!row) return null;
+    const model = effectiveModel(
+      row.kind === 'GENERATION' ? 'generation' : 'manipulation',
+      row,
+      row.recheck,
+    );
+    return {
+      modelName: model.modelName,
+      modelVersion: model.modelVersion,
+      policyVersion: model.policyVersion,
+      status: model.status,
+      decision: model.status === 'FAILED' ? null : model.decision,
+      displayScore: model.status === 'FAILED' ? null : model.displayScore,
+      reasons: model.status === 'FAILED' ? [] : normalizeReasons(model.reasons),
+      limitations: normalizeTexts(model.limitations),
+      errorCode: model.errorCode,
+      retryable: model.retryable,
+    };
   }
 
   async createCapture(userId: string, file: Express.Multer.File, key?: string) {
@@ -328,7 +436,8 @@ export class AnalysisService {
         status: analysis.status,
         aiGenerationScore: analysis.aiGenerationScore,
         aiRiskLevel: analysis.aiRiskLevel,
-        reasons: analysis.reasons,
+        reasons:
+          analysis.reasons === null ? null : normalizeReasons(analysis.reasons),
         modelVersion: analysis.modelVersion,
         errorCode: analysis.errorCode,
         createdAt: analysis.createdAt.toISOString(),

@@ -1,4 +1,4 @@
-import { textTestAuthorization, textTestSecret } from './fixtures/text-risk';
+import { signupTextTester, textTestSecret } from './fixtures/text-risk';
 import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,10 +13,7 @@ import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { IMAGE_ANALYSIS_PROVIDER } from '../src/domains/analysis/image-analysis.service';
 import { HttpTextAnalysisProvider } from '../src/domains/analysis/http-text-analysis.provider';
-import {
-  validateTextRiskResponse,
-  storedTextRiskResult,
-} from '../src/domains/analysis/text-risk.dto';
+import { validateTextRiskResponse } from '../src/domains/analysis/text-risk.dto';
 import { TEXT_RETENTION_MS } from '../src/domains/analysis/text-analysis.input';
 
 // Explicit opt-in only: ordinary tests can never contact a real AI server.
@@ -70,6 +67,7 @@ liveDescribe(
       });
       const provider = new HttpTextAnalysisProvider(config);
       const prisma = new PrismaClient({ datasourceUrl: db });
+      let tester: Awaited<ReturnType<typeof signupTextTester>>;
       let app: INestApplication | undefined;
       const records: Record<string, unknown>[] = [];
       const samples = [
@@ -111,7 +109,7 @@ liveDescribe(
               stage: 'direct',
               scenario,
               httpStatus: 200,
-              result: storedTextRiskResult(result),
+              decision: result.decision,
             });
           } catch (error) {
             records.push({
@@ -146,11 +144,12 @@ liveDescribe(
         );
         await app.init();
         await app.listen(0, '127.0.0.1');
+        tester = await signupTextTester(app);
         for (const [scenario, text] of samples) {
           const key = 'live-text-' + randomUUID();
           const response = await request(app.getHttpServer())
             .post('/api/analysis')
-            .set('Authorization', textTestAuthorization())
+            .set('Authorization', tester.authorization)
             .set('Idempotency-Key', key)
             .send({ type: 'TEXT', text });
           if (response.status !== 202) {
@@ -176,7 +175,7 @@ liveDescribe(
           expect(row.aiRiskLevel).toBeNull();
           const replay = await request(app.getHttpServer())
             .post('/api/analysis')
-            .set('Authorization', textTestAuthorization())
+            .set('Authorization', tester.authorization)
             .set('Idempotency-Key', key)
             .send({ type: 'TEXT', text });
           expect(replay.status).toBe(202);
@@ -195,7 +194,6 @@ liveDescribe(
             httpStatus: response.status,
             analysisId: row.id,
             status: row.status,
-            result: row.textResult,
           });
         }
         const svg =
@@ -204,7 +202,7 @@ liveDescribe(
         try {
           const response = await request(app.getHttpServer())
             .post('/api/analysis')
-            .set('Authorization', textTestAuthorization())
+            .set('Authorization', tester.authorization)
             .field('type', 'TEXT')
             .field('sourceType', 'SCREEN_CROP')
             .attach('file', buffer, 'synthetic.png');

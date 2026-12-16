@@ -136,6 +136,22 @@ export class TextAiWorkflowService {
         'TEXT 분석 요청 저장에 실패했습니다.',
       );
     }
+    const startedAt = Date.now();
+    const endpoint = '/internal/v1/text-analyses';
+    const base = this.config.get<string>('AI_SERVICE_BASE_URL');
+    const configuredUrl =
+      base && URL.canParse(endpoint, base)
+        ? new URL(endpoint, base)
+        : undefined;
+    const logContext = {
+      analysisId: analysis.id,
+      sourceType,
+      startedAt: new Date(startedAt).toISOString(),
+      upstreamHost: configuredUrl?.host ?? null,
+      upstreamPath: configuredUrl?.pathname ?? null,
+    };
+    let classifying = false;
+    let responseReceived = false;
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -162,6 +178,8 @@ export class TextAiWorkflowService {
             : await this.ocr.extract(input.file, abort.signal);
         if (abort.signal.aborted || Date.now() >= deadline)
           throw new TextAnalysisError('TIMEOUT');
+        classifying = true;
+        this.logger.log({ event: 'TEXT_AI_CALL_STARTED', ...logContext });
         const value = await this.provider.analyze(
           { analysisId: analysis.id, elementId, userId, text },
           abort.signal,
@@ -179,6 +197,7 @@ export class TextAiWorkflowService {
       ]);
       if (abort.signal.aborted || Date.now() >= deadline)
         throw new TextAnalysisError('TIMEOUT');
+      responseReceived = true;
       const result = validateTextRiskResponse(value, {
         analysisId: analysis.id,
         elementId,
@@ -188,6 +207,12 @@ export class TextAiWorkflowService {
       if (sourceType === 'SCREEN_CROP') {
         result.sourceType = sourceType;
         result.quality.ocrUsed = true;
+        // A classifier may echo the transcription inside an explanation.
+        const withoutEcho = (values: string[]) =>
+          values.filter((value) => !value.includes(text.trim()));
+        result.evidence = withoutEcho(result.evidence);
+        result.limitations = withoutEcho(result.limitations);
+        result.quality.reasonCodes = withoutEcho(result.quality.reasonCodes);
       }
       const extractedPhoneNumbers =
         sourceType === 'SCREEN_CROP' && !result.quality.poorOcrConfidence
@@ -197,8 +222,32 @@ export class TextAiWorkflowService {
         analysis.id,
         storedTextRiskResult(result),
       );
+      this.logger.log({
+        event: 'TEXT_AI_CALL_SUCCEEDED',
+        ...logContext,
+        upstreamStatus: 200,
+        status: saved.status,
+        durationMs: Date.now() - startedAt,
+      });
       return this.response(saved, extractedPhoneNumbers);
     } catch (error) {
+      if (error instanceof TextAnalysisError && classifying) {
+        this.logger.warn({
+          event: 'TEXT_AI_CALL_FAILED',
+          startedAt: new Date(startedAt).toISOString(),
+          upstreamHost: error.transport?.host ?? configuredUrl?.host ?? null,
+          upstreamPath:
+            error.transport?.path ?? configuredUrl?.pathname ?? null,
+          ngrokErrorCode: error.transport?.ngrokErrorCode ?? null,
+          analysisId: analysis.id,
+          sourceType,
+          endpoint,
+          failureKind: error.failureKind,
+          upstreamStatus:
+            error.upstreamStatus ?? (responseReceived ? 200 : null),
+          durationMs: Date.now() - startedAt,
+        });
+      }
       const failure =
         error instanceof ApiError
           ? error

@@ -92,7 +92,11 @@ export class GeminiOcrClient {
       Object.keys(value).length !== 1 ||
       !('text' in value) ||
       typeof value.text !== 'string' ||
-      /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff]/u.test(value.text)
+      Array.from(value.text).some(
+        (char) =>
+          (char.charCodeAt(0) < 32 && !['\t', '\n', '\r'].includes(char)) ||
+          /\p{Cs}/u.test(char),
+      )
     )
       throw new TextAnalysisError('INVALID_RESPONSE');
     if (!value.text.trim() || Array.from(value.text).length > 4000)

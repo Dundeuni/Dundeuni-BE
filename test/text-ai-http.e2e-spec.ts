@@ -49,9 +49,12 @@ describe('deployed TEXT/OCR HTTP contract with mocked transport', () => {
     expect(dto).not.toHaveProperty('phishingScore');
     expect(dto).not.toHaveProperty('riskLevel');
     const stored = storedTextRiskResult(dto);
-    expect(JSON.stringify(stored)).not.toContain('private original');
+    expect(JSON.stringify(stored)).not.toContain('private original echo');
     expect(stored).not.toHaveProperty('text');
-    expect(stored).not.toHaveProperty('evidence');
+    expect(stored.evidence).toEqual(dto.evidence);
+    expect(stored.evidence).not.toBe(dto.evidence);
+    expect(stored.limitations).toEqual(dto.limitations);
+    expect(stored.limitations).not.toBe(dto.limitations);
   });
   it('rejects a legacy OCR source on the direct AI contract', () => {
     const ctx = input();
@@ -78,6 +81,7 @@ describe('deployed TEXT/OCR HTTP contract with mocked transport', () => {
       ).rejects.toMatchObject({
         status: 503,
         failureKind: 'UPSTREAM',
+        upstreamStatus: status,
         response: { code: 'ANALYSIS503', result: null },
       });
       expect(transport).toHaveBeenCalledTimes(1);
@@ -99,7 +103,10 @@ describe('deployed TEXT/OCR HTTP contract with mocked transport', () => {
         input(),
         new AbortController().signal,
       ),
-    ).rejects.toMatchObject({ failureKind: 'INVALID_RESPONSE' });
+    ).rejects.toMatchObject({
+      failureKind: 'INVALID_RESPONSE',
+      upstreamStatus: 200,
+    });
   });
   it.each([
     'score',
