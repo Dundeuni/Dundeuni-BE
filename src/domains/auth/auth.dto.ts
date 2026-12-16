@@ -55,7 +55,13 @@ export class RefreshTokenDto {
 
 export class UserDto {
   @ApiProperty({ format: 'uuid' }) id!: string;
-  @ApiProperty({ example: 'tester@example.com' }) email!: string;
+  @ApiProperty({
+    example: 'tester@example.com',
+    type: String,
+    nullable: true,
+    description: '이메일 미제공 소셜 계정은 null',
+  })
+  email!: string | null;
   @ApiProperty({ example: '든든이' }) nickname!: string;
   @ApiProperty({ format: 'date-time' }) createdAt!: Date;
 }

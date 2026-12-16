@@ -80,10 +80,9 @@ describe('Authentication SMTP delivery', () => {
   });
   it('fails closed without SMTP settings', async () => {
     await expect(
-      new AuthMailService(new ConfigService({})).sendCode(
-        'test@example.com',
-        '123456',
-      ),
+      new AuthMailService(
+        new ConfigService({ SMTP_HOST: '', SMTP_FROM: '' }),
+      ).sendCode('test@example.com', '123456'),
     ).rejects.toMatchObject({
       response: expect.objectContaining({ code: 'AUTH503' }),
     });

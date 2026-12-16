@@ -20,7 +20,7 @@
     "summary:recover": "node scripts/recover-summary.cjs",
     "local:setup": "node scripts/setup-local.cjs",
     "local:db:stop": "docker compose -f compose.local.yml stop postgres",
-    "test:auth": "jest --config ./test/jest-e2e.json --runInBand --runTestsByPath test/auth.e2e-spec.ts test/auth-postgres.e2e-spec.ts test/auth-mail.e2e-spec.ts",
+    "test:auth": "jest --config ./test/jest-e2e.json --runInBand --runTestsByPath test/auth.e2e-spec.ts test/auth-postgres.e2e-spec.ts test/auth-mail.e2e-spec.ts test/social-provider.e2e-spec.ts",
     "lint:fix": "npm run lint -- --fix"
   },
   "dependencies": {
@@ -36,6 +36,7 @@
     "axios": "^1.21.0",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.14.1",
+    "google-auth-library": "^10.9.1",
     "multer": "^2.4.0",
     "nodemailer": "^10.6.7",
     "pngjs": "^7.0.0",

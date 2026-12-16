@@ -48,7 +48,7 @@ npm run start:dev
 - Swagger: `http://localhost:3000/api/docs`
 
 Auth와 Analysis의 Prisma schema와 migration이 포함되어 있습니다.
-회원가입·비밀번호 재설정용 이메일 인증번호 발송·확인, 회원가입·로그인·토큰 갱신·로그아웃·내 정보 조회는 [Auth/User API](docs/api/auth-user.md)를 참고하세요.
+회원가입·비밀번호 재설정용 이메일 인증번호 발송·확인, 카카오·구글 및 로컬 회원가입·로그인·토큰 갱신·로그아웃·내 정보 조회는 [Auth/User API](docs/api/auth-user.md)를 참고하세요.
 로컬 DB는 127.0.0.1:55432이며 setup은 다른 DB를 변경하지 않습니다.
 
 - 이미지 분석 요청: `POST /api/analysis` (Bearer 인증 필수, multipart IMAGE/file)
@@ -102,3 +102,5 @@ TEXT와 문자 캡처에는 모든 환경에서 로그인한 사용자의 Bearer
 - [검사 기록과 전화번호 조회](docs/api/qa-history.md)는 유효한 DB 세션을 요구한다. 사용자별 전화번호 조회 한도는 UTC 일 기준 기본 10회다.
 - [기록 만료 처리](docs/api/analysis-expiry.md)는 서버 시작 시 실행된다. 기존 만료일을 소급 변경하지 않는다. 배포 전 대상 DB와 보관 정책을 확인한다.
 - [중단된 분석 요청 복구](docs/api/idempotency-recovery.md)는 같은 키로 외부 분석을 반복하지 않는다.
+
+소셜 로그인: `POST /api/auth/kakao`, `POST /api/auth/google`. 개발자 앱 등록 후 `.env`의 `KAKAO_APP_ID`(숫자)와 `GOOGLE_CLIENT_IDS`(Web OAuth Client ID)를 설정합니다. 이메일 미제공 소셜 계정은 `user.email=null`이므로 앱에서 null을 처리해야 합니다. [설정 및 요청 예시](docs/api/auth-user.md#카카오구글-로그인)를 참고하세요.

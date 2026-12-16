@@ -1,3 +1,8 @@
+import {
+  SocialProviderService,
+  SocialProfile,
+} from '../src/domains/auth/social-provider.service';
+import { ApiError } from '../src/common/http/api-error';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import type { Request, Response, NextFunction } from 'express';
 import {
@@ -36,6 +41,13 @@ dbDescribe('Local auth with real PostgreSQL (isolated database)', () => {
   };
   const delivered = new Map<string, string>();
   let mailFails = false;
+  let socialProfile: SocialProfile = {
+    provider: 'KAKAO',
+    subject: 'initial',
+    email: null,
+    nickname: '소셜테스트',
+  };
+  let socialRejected = false;
   const saved: Record<string, string | undefined> = {};
   beforeAll(async () => {
     const url = new URL(process.env.AUTH_TEST_DATABASE_URL!);
@@ -71,6 +83,17 @@ dbDescribe('Local auth with real PostgreSQL (isolated database)', () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideGuard(AuthRateLimitGuard)
       .useValue({ canActivate: () => true })
+      .overrideProvider(SocialProviderService)
+      .useValue({
+        kakao: async () => {
+          if (socialRejected) throw new ApiError(401, 'AUTH401', '무효 토큰');
+          return { ...socialProfile, provider: 'KAKAO' };
+        },
+        googleIdToken: async () => {
+          if (socialRejected) throw new ApiError(401, 'AUTH401', '무효 토큰');
+          return { ...socialProfile, provider: 'GOOGLE' };
+        },
+      })
       .overrideProvider(AuthMailService)
       .useValue({
         sendCode: async (email: string, code: string) => {
@@ -702,5 +725,195 @@ dbDescribe('Local auth with real PostgreSQL (isolated database)', () => {
       (await db.user.findUniqueOrThrow({ where: { id: owner.user.id } }))
         .passwordHash,
     ).toBe(owner.user.passwordHash);
+  });
+  const socialLogin = (provider: 'kakao' | 'google') =>
+    post(provider).send(
+      provider === 'kakao'
+        ? { accessToken: 'provider-fixture-token' }
+        : { idToken: 'header.payload.signature' },
+    );
+  it('creates a social account and returns the same service tokens used by local login', async () => {
+    socialProfile = {
+      provider: 'KAKAO',
+      subject: randomUUID(),
+      email: `social-${randomUUID()}@example.com`,
+      nickname: '카카오사용자',
+    };
+    const res = await post('kakao')
+      .send({
+        accessToken: 'provider-fixture-token',
+        email: 'spoof@example.com',
+        nickname: 'spoof',
+      })
+      .expect(200);
+    const result = res.body.result;
+    expect(res.body.code).toBe('AUTH200');
+    expect(result.user.email).toBe(socialProfile.email);
+    expect(result.user.nickname).toBe(socialProfile.nickname);
+    expect(result.user.passwordHash).toBeUndefined();
+    const user = await db.user.findUniqueOrThrow({
+      where: { id: result.user.id },
+    });
+    expect(user.passwordHash).toBeNull();
+    expect(
+      await db.socialIdentity.count({
+        where: {
+          userId: user.id,
+          provider: 'KAKAO',
+          subject: socialProfile.subject,
+        },
+      }),
+    ).toBe(1);
+    const saved = await db.authSession.findUniqueOrThrow({
+      where: { tokenHash: hashRefreshToken(result.refreshToken) },
+    });
+    expect(saved.userId).toBe(user.id);
+    expect(JSON.stringify(saved)).not.toContain(result.refreshToken);
+    expect(JSON.stringify(saved)).not.toContain('provider-fixture-token');
+    await request(app.getHttpServer())
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${result.accessToken}`)
+      .expect(200);
+    const renewed = (
+      await post('refresh')
+        .send({ refreshToken: result.refreshToken })
+        .expect(200)
+    ).body.result;
+    await post('logout')
+      .set('Authorization', `Bearer ${renewed.accessToken}`)
+      .expect(200);
+    await request(app.getHttpServer())
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${renewed.accessToken}`)
+      .expect(401);
+    await post('login')
+      .send({ email: user.email, password: 'Wrong123!' })
+      .expect(401);
+    await post('email/send-code')
+      .send({ email: user.email, purpose: 'PASSWORD_RESET' })
+      .expect(200);
+    expect(delivered.has(user.email!)).toBe(false);
+  });
+  it('uses the provider subject even if the provider email changes later', async () => {
+    socialProfile = {
+      provider: 'GOOGLE',
+      subject: randomUUID(),
+      email: `first-${randomUUID()}@example.com`,
+      nickname: '구글사용자',
+    };
+    const first = (await socialLogin('google').expect(200)).body.result;
+    socialProfile.email = `changed-${randomUUID()}@example.com`;
+    const next = (await socialLogin('google').expect(200)).body.result;
+    expect(next.user.id).toBe(first.user.id);
+    expect(next.user.email).toBe(first.user.email);
+    expect(
+      await db.socialIdentity.count({
+        where: { provider: 'GOOGLE', subject: socialProfile.subject },
+      }),
+    ).toBe(1);
+  });
+  it('keeps provider namespaces separate and permits accounts without email', async () => {
+    socialProfile = {
+      provider: 'KAKAO',
+      subject: randomUUID(),
+      email: null,
+      nickname: '이메일미제공',
+    };
+    const a = (await socialLogin('kakao').expect(200)).body.result;
+    const b = (await socialLogin('google').expect(200)).body.result;
+    expect(a.user.email).toBeNull();
+    expect(b.user.email).toBeNull();
+    expect(a.user.id).not.toBe(b.user.id);
+  });
+  it('does not merge a social identity into a local account with the same email', async () => {
+    socialProfile = {
+      provider: 'GOOGLE',
+      subject: randomUUID(),
+      email: account.email,
+      nickname: '연결거부',
+    };
+    const user = await db.user.findUniqueOrThrow({
+      where: { email: account.email },
+    });
+    const count = await db.authSession.count({ where: { userId: user.id } });
+    await socialLogin('google').expect(409);
+    expect(
+      await db.socialIdentity.count({
+        where: { provider: 'GOOGLE', subject: socialProfile.subject },
+      }),
+    ).toBe(0);
+    expect(await db.authSession.count({ where: { userId: user.id } })).toBe(
+      count,
+    );
+    expect(
+      (await db.user.findUniqueOrThrow({ where: { id: user.id } }))
+        .passwordHash,
+    ).toBe(user.passwordHash);
+  });
+  it('serializes concurrent first social logins without duplicate users', async () => {
+    socialProfile = {
+      provider: 'KAKAO',
+      subject: randomUUID(),
+      email: `parallel-${randomUUID()}@example.com`,
+      nickname: '동시로그인',
+    };
+    const results = await Promise.all([
+      socialLogin('kakao'),
+      socialLogin('kakao'),
+    ]);
+    expect(results.map((result) => result.status)).toEqual([200, 200]);
+    expect(results[0].body.result.user.id).toBe(results[1].body.result.user.id);
+    expect(await db.user.count({ where: { email: socialProfile.email } })).toBe(
+      1,
+    );
+    expect(
+      await db.authSession.count({
+        where: { userId: results[0].body.result.user.id },
+      }),
+    ).toBe(2);
+  });
+  it('rejects invalid provider tokens or input without creating any accounts or sessions', async () => {
+    const before = await db.user.count();
+    await post('kakao').send({ accessToken: '' }).expect(400);
+    await post('kakao').send({ accessToken: 'has whitespace' }).expect(400);
+    await post('google').send({ idToken: 'plain-user-id' }).expect(400);
+    socialRejected = true;
+    try {
+      await socialLogin('google').expect(401);
+      await socialLogin('kakao').expect(401);
+    } finally {
+      socialRejected = false;
+    }
+    expect(await db.user.count()).toBe(before);
+  });
+  it('rolls back both social registration and session creation when token issuance fails', async () => {
+    const repo = app.get(
+      (await import('../src/domains/auth/social-auth.repository'))
+        .SocialAuthRepository,
+    );
+    const profile: SocialProfile = {
+      provider: 'GOOGLE',
+      subject: randomUUID(),
+      email: null,
+      nickname: '롤백',
+    };
+    await expect(
+      repo.login(
+        profile,
+        {
+          id: randomUUID(),
+          tokenHash: hashRefreshToken(randomUUID()),
+          expiresAt: new Date(Date.now() + 60000),
+        },
+        () => {
+          throw new Error('signing unavailable');
+        },
+      ),
+    ).rejects.toThrow('signing unavailable');
+    expect(
+      await db.socialIdentity.count({
+        where: { provider: 'GOOGLE', subject: profile.subject },
+      }),
+    ).toBe(0);
   });
 });

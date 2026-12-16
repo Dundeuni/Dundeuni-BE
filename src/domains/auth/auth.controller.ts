@@ -144,7 +144,7 @@ export class AuthController {
   @ApiOperation({
     summary: '이메일 회원가입 및 자동 로그인',
     description:
-      '이메일 인증번호 확인 후 발급받은 emailVerificationToken이 필요합니다. 소셜 로그인은 별도 범위입니다.',
+      '이메일 인증번호 확인 후 발급받은 emailVerificationToken이 필요합니다. 소셜 로그인은 /auth/kakao 또는 /auth/google을 사용합니다.',
   })
   @ApiResponse({ status: 201, type: TokenResponseDto })
   @ApiResponse({ status: 409, description: 'AUTH409: 이미 사용 중인 이메일' })

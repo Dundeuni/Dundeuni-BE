@@ -80,7 +80,7 @@ export class AuthEmailService {
         // Do not disclose whether the reset email belongs to an account.
         if (
           purpose === EmailVerificationPurpose.SIGNUP ||
-          (await tx.user.findUnique({ where: { email } }))
+          (await tx.user.findUnique({ where: { email } }))?.passwordHash
         )
           await this.mail.sendCode(email, code, purpose);
       },

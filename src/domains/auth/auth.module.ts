@@ -11,13 +11,20 @@ import { AuthSessionGuard, LogoutGuard } from './auth-session.guard';
 import { AuthRateLimitGuard } from './auth-rate-limit.guard';
 import { AuthEmailService } from './auth-email.service';
 import { AuthMailService } from './auth-mail.service';
+import { SocialAuthController } from './social-auth.controller';
+import { SocialAuthService } from './social-auth.service';
+import { SocialAuthRepository } from './social-auth.repository';
+import { SocialProviderService } from './social-provider.service';
 
 @Module({
   imports: [ConfigModule, JwtModule.register({})],
-  controllers: [AuthController],
+  controllers: [AuthController, SocialAuthController],
   providers: [
     PrismaService,
     AuthService,
+    SocialAuthService,
+    SocialAuthRepository,
+    SocialProviderService,
     AuthEmailService,
     AuthMailService,
     AuthRepository,

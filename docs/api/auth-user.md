@@ -1,6 +1,6 @@
 # Local Auth/User API
 
-이메일 인증번호 발송·확인과 이메일·비밀번호 인증을 구현한다. 신규 가입은 이메일 인증이 필수다. 기존 계정의 로그인은 변경하지 않는다. 카카오/구글 로그인, 회원 탈퇴는 이번 범위가 아니다. 비밀번호 재설정은 가입 이메일 인증 후 새 비밀번호를 설정하는 흐름으로 지원한다. 기존 계정의 이메일은 소유권이 검증됐다고 소급해서 간주하지 않는다. 소셜 로그인은 제공자 고유 ID를 별도로 저장하고 이메일 일치만으로 기존 계정을 자동 연결하지 않아야 한다.
+이메일 인증번호 발송·확인과 이메일·비밀번호 인증을 구현한다. 로컬 신규 가입은 이메일 인증이 필수다. 소셜 첫 로그인은 제공자가 검증한 고유 ID로 계정을 만든다. 기존 계정의 로그인은 변경하지 않는다. 카카오·구글 로그인은 아래 소셜 로그인 절차를 지원한다. 회원 탈퇴·소셜 계정 연결/해제는 별도 범위다. 비밀번호 재설정은 가입 이메일 인증 후 새 비밀번호를 설정하는 흐름으로 지원한다. 기존 계정의 이메일은 소유권이 검증됐다고 소급해서 간주하지 않는다. 소셜 로그인은 제공자 고유 ID를 별도로 저장하고 이메일 일치만으로 기존 계정을 자동 연결하지 않아야 한다.
 
 ## 로컬 실행
 
@@ -26,6 +26,8 @@ npm run start:dev
 | ------ | ------------------- | ------------------- | --------------------------- |
 | POST | `/api/auth/email/send-code` | 없음 | 인증번호 발송, 200 |
 | POST | `/api/auth/email/verify-code` | 없음 | 인증번호 확인, 200 |
+| POST | `/api/auth/kakao` | 없음 (본문에 카카오 Access Token) | 카카오 로그인/첫 가입, 200 |
+| POST | `/api/auth/google` | 없음 (본문에 Google ID Token) | 구글 로그인/첫 가입, 200 |
 | POST   | `/api/auth/signup`  | 없음                | 회원가입 + 자동 로그인, 201 |
 | POST | `/api/auth/password/reset` | PASSWORD_RESET 인증 토큰 | 비밀번호 변경 및 모든 기기 세션 폐기, 200 |
 | POST   | `/api/auth/login`   | 없음                | 이메일 로그인, 200          |
@@ -83,6 +85,62 @@ Swagger에서 인증번호를 요청한 후 `http://localhost:8025`에서 메일
 ```
 
 이메일은 앞뒤 공백 제거·소문자화, 최대 254자. 신규 비밀번호는 8~20자이며 영문·숫자·특수문자를 각각 하나 이상 포함한다. 제어문자는 허용하지 않고 앞뒤 공백은 보존하며 임의 절단하지 않는다. 기존 계정 호환을 위해 로그인은 8~128자를 허용하며 새 비밀번호 조합 규칙을 강제하지 않는다. 닉네임은 앞뒤 공백 제거 후 2~30자, 제어문자 불가. 이미 가입된 이메일은 409. 같은 인증 토큰을 사용한 동시 가입은 한 요청만 성공하며 다른 요청은 400 또는 이미 가입된 경우 409다. 비밀번호·해시·Refresh Token은 로그에 기록하지 않는다.
+
+### 카카오·구글 로그인
+
+Android 앱에서 제공자 SDK 인증을 완료한 후 아래 API로 토큰을 전송한다. 최초 로그인은 회원 생성과 로그인, 이후에는 같은 제공자 고유 ID의 계정으로 로그인한다. 사용자 ID·이메일·닉네임을 클라이언트 입력으로 신뢰하지 않는다. 응답은 기존 `TokenResponseDto`와 동일하며 `/auth/me`, `/auth/refresh`, `/auth/logout`을 그대로 사용한다.
+
+```http
+POST /api/auth/kakao
+Content-Type: application/json
+
+{ "accessToken": "Kakao Android SDK에서 받은 Access Token" }
+```
+
+```http
+POST /api/auth/google
+Content-Type: application/json
+
+{ "idToken": "Google Credential Manager에서 받은 ID Token" }
+```
+
+성공은 `200 / AUTH200`이다. 두 API는 로그인 전 호출하므로 든든이 Bearer 토큰을 붙이지 않는다. 제공자 토큰을 URL·로그·분석 이벤트에 기록하지 않고 HTTPS 본문으로 전송한다. 응답의 든든이 Access/Refresh Token을 기존 앱 세션 저장소에 저장한다.
+
+- 카카오: `/v1/user/access_token_info`에서 만료 여부와 `app_id`를 검사하고 `/v2/user/me`의 사용자 ID가 일치하는지 확인한다. `is_email_valid`와 `is_email_verified`가 모두 true인 이메일만 사용한다. [공식 REST API](https://developers.kakao.com/docs/ko/kakaologin/rest-api)
+- 구글: 공식 `google-auth-library`로 서명·issuer·audience·만료를 검증한다. 앱은 **Web OAuth Client ID**를 `serverClientId`로 사용하고, 서버는 같은 값을 허용 audience로 설정한다. `sub`를 계정 식별자로 사용하고 `email_verified=true`인 이메일만 사용한다. [공식 백엔드 검증 안내](https://developers.google.com/identity/sign-in/android/backend-auth)
+- 계정 식별 키는 `(provider, subject)`다. 이메일이 나중에 바뀌더라도 같은 제공자 고유 ID는 기존 계정으로 로그인하며, 저장된 이메일을 자동 변경하지 않는다.
+- 이메일이 기존 로컬 계정 또는 다른 소셜 계정과 같아도 자동으로 연결하지 않는다. 최초 생성 시 `409 / AUTH409`로 거부하고 기존 로그인 방식을 사용하도록 안내한다. 로그인한 계정에 다른 제공자를 연결하는 API는 이번 범위가 아니다.
+- 이메일 미제공 또는 미검증 계정은 `user.email=null`이다. 임의의 이메일·비밀번호를 생성하지 않는다. **프론트는 null 이메일을 표시·마스킹할 때 처리해야 한다.** 닉네임 미제공 시 카카오 사용자/구글 사용자를 사용한다.
+- 소셜 계정은 `passwordHash=null`이며 이메일·비밀번호 로그인과 비밀번호 재설정으로 로컬 계정으로 전환할 수 없다. 비밀번호 재설정 발송은 기존과 동일한 200 응답을 주지만 소셜 전용 계정에는 메일을 발송하지 않는다.
+- 제공자 토큰은 저장하지 않는다. 제공자 고유 ID와 서비스 세션만 저장한다. 서비스 로그아웃은 든든이 세션만 폐기하며 카카오·구글 계정 로그아웃/연결 해제는 별개다.
+- 제공자 고유 ID 단위 DB 잠금으로 동시 첫 로그인 계정 중복을 방지한다. 계정·연결·세션 생성 및 토큰 발급 실패는 한 트랜잭션에서 롤백한다.
+
+| HTTP | 코드 | 의미 |
+| --- | --- | --- |
+| 400 | COMMON400 | 토큰 필드 누락·형식·길이 오류 |
+| 401 | AUTH401 | 무효·만료·위조·다른 앱의 제공자 토큰 |
+| 409 | AUTH409 | 같은 이메일의 기존 계정이 있어 자동 가입 불가 |
+| 429 | AUTH429 | IP별 인증 요청 한도 초과 |
+| 503 | AUTH503 | 앱 설정 없음 또는 제공자 인증·인증서 조회 네트워크 장애 |
+
+#### 개발자 콘솔 설정 및 로컬 테스트
+
+백엔드 `.env`에 아래 값을 설정한다. 빈 값인 경우 해당 소셜 로그인 API만 503으로 실패하며, 로컬 로그인은 계속 사용할 수 있다.
+
+```dotenv
+KAKAO_APP_ID=카카오_앱_설정의_숫자_ID
+GOOGLE_CLIENT_IDS=Google_Web_OAuth_Client_ID.apps.googleusercontent.com
+```
+
+`GOOGLE_CLIENT_IDS`는 필요한 Web Client ID 여러 개를 쉼표로 구분할 수 있다. **Client Secret, 카카오 Admin Key, 네이티브 앱 키를 이 값에 넣지 않는다.** 이 구현은 카카오 Android SDK Access Token과 Google ID Token 교환 방식이므로 백엔드에 OAuth Client Secret이나 리다이렉트 URL을 요구하지 않는다.
+
+1. 팀에 기존 개발자 앱/프로젝트가 있으면 같은 앱을 사용한다. 카카오는 앱 등록 후 Android 패키지명과 각 개발자 디버그 키 해시를 등록하고 카카오 로그인을 활성화한다. 네이티브 앱 키는 프론트의 Kakao SDK 초기화에 사용한다. [카카오 Android 설정](https://developers.kakao.com/docs/en/android/getting-started)
+2. 구글은 같은 Cloud 프로젝트에 Android OAuth Client(패키지명+디버그 SHA-1)와 Web OAuth Client를 만든다. 프론트와 백엔드에 **같은 Web Client ID**를 설정한다. 로컬 테스트 기기/에뮬레이터에는 Google 계정으로 로그인해야 한다. [공식 Android 설정](https://codelabs.developers.google.com/sign-in-with-google-android)
+3. 현재 Android 앱의 applicationId는 `com.dundueni.app`이다. 디버그 인증서 값은 개발자마다 다르므로 각자 생성한 값을 등록한다. 배포용 인증서 등록은 별도다.
+4. `npm ci`, `npm run prisma:generate`, `npm run prisma:migrate` 실행 후 서버를 재시작한다. Android 기본 에뮬레이터에서는 `http://10.0.2.2:3000/api`를 사용한다. 공개 환경은 HTTPS 필수다.
+5. 프론트에서 카카오 SDK의 `accessToken` 또는 Credential Manager의 `idToken`을 해당 API로 보내고, 응답의 든든이 세션 토큰을 저장한다. 사용자 취소는 앱에서 처리하고 로그인 API를 호출하지 않는다.
+
+일반 테스트는 제공자 실계정을 사용하지 않는다. Google은 임시 RSA 키로 서명한 토큰과 테스트 인증서로 **실제 공식 검증 로직**을 실행하고, Kakao HTTP 응답은 앱 ID·고유 ID·만료·이메일 검증 상태별로 모의한다. PostgreSQL 테스트는 최초 가입·동시 로그인·이메일 충돌·세션 갱신/로그아웃·실패 롤백을 검증한다. 실제 SDK UI와 제공자 실계정 로그인은 앱 등록 및 프론트 연결 후 별도로 검증해야 한다.
 
 ### 비밀번호 재설정
 
@@ -200,6 +258,6 @@ npm test -- --runInBand
 AUTH_TEST_DATABASE_URL='postgresql://dundeuni:dundeuni@127.0.0.1:55432/dundeuni?schema=public' npm run test:auth
 ```
 
-운영 환경은 별도 TLS·DB 백업·접근 제한·배포 비밀값·다중 서버 요청 제한을 갖춘 후 사용한다. 카카오·구글은 실제로 구현하지 않았고 가짜 토큰이나 성공 응답도 제공하지 않는다.
+운영 환경은 별도 TLS·DB 백업·접근 제한·배포 비밀값·다중 서버 요청 제한을 갖춘 후 사용한다. 소셜 로그인은 제공자의 실제 토큰 검증이 성공한 경우에만 서비스 토큰을 발급한다. 테스트용 가짜 성공 경로는 운영 코드에 없다.
 
 인증 테스트는 HTTP 계약, SMTP 프로토콜 발송, 실제 PostgreSQL에서 번호 만료·시도 제한·동시 요청·일회용 가입 인증을 검증한다. PostgreSQL 테스트는 위 환경변수를 지정해야 실행된다. 실제 Android 연동·외부 메일 제공자의 수신함 도착·소셜 로그인·운영 배포는 별도 검증이 필요하다.

@@ -236,14 +236,33 @@ model FamilyInvitationAttempt {
 
 model User {
   id           String        @id @default(uuid()) @db.Uuid
-  email        String        @unique @db.VarChar(254)
+  email        String?       @unique @db.VarChar(254)
   nickname     String        @db.VarChar(30)
-  passwordHash String
+  passwordHash String?
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
   sessions     AuthSession[]
+  socialIdentities SocialIdentity[]
 
   @@map("users")
+}
+
+enum SocialProvider {
+  KAKAO
+  GOOGLE
+}
+
+model SocialIdentity {
+  id        String @id @default(uuid()) @db.Uuid
+  provider  SocialProvider
+  subject   String @db.VarChar(255)
+  userId    String @db.Uuid
+  user      User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([provider, subject])
+  @@index([userId])
+  @@map("social_identities")
 }
 
 model AuthSession {

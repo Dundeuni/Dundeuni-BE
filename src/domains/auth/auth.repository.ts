@@ -60,7 +60,7 @@ export class AuthRepository {
     id: string,
     tokenHash: string,
     expiresAt: Date,
-    passwordHash: string,
+    passwordHash: string | null,
   ) {
     return this.prisma.$transaction(async (tx) => {
       // Lock the user row and check the hash again. An old-password login racing
@@ -90,15 +90,24 @@ export class AuthRepository {
         proofExpiresAt: { gt: new Date() },
       },
     });
-    return proof ? this.findUser(email) : null;
+    if (!proof) return null;
+    const user = await this.findUser(email);
+    return user?.passwordHash ? user : null;
   }
 
   async resetPassword(user: User, proofHash: string, passwordHash: string) {
+    if (!user.email || !user.passwordHash)
+      throw new ApiError(
+        400,
+        'AUTH400',
+        '비밀번호 재설정을 위한 로컬 계정이 필요합니다.',
+      );
+    const email = user.email;
     await this.prisma.$transaction(async (tx) => {
       const now = new Date();
       const proof = await tx.emailVerification.updateMany({
         where: {
-          email: user.email,
+          email,
           purpose: 'PASSWORD_RESET',
           proofHash,
           proofExpiresAt: { gt: now },

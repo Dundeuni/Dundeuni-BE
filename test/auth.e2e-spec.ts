@@ -24,7 +24,10 @@ class MemoryRepository {
     return this.users.get(email) ?? null;
   }
   async createUser(
-    user: Omit<User, 'createdAt' | 'updatedAt'>,
+    user: Omit<User, 'createdAt' | 'updatedAt'> & {
+      email: string;
+      passwordHash: string;
+    },
     session: { id: string; tokenHash: string; expiresAt: Date },
   ) {
     if (this.users.has(user.email))
