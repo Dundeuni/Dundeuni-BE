@@ -1,3 +1,4 @@
+import { AuthSessionGuard } from '../src/domains/auth/auth-session.guard';
 import { Test } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -14,6 +15,7 @@ describe('integrated history', () => {
     const module = await Test.createTestingModule({
       controllers: [HistoryController],
       providers: [
+        { provide: AuthSessionGuard, useValue: { canActivate: () => false } },
         {
           provide: ConfigService,
           useValue: new ConfigService({ NODE_ENV: 'development' }),

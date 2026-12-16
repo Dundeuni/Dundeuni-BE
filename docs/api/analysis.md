@@ -6,8 +6,9 @@ AI 생성·변조 가능성과 사기 위험은 하나의 점수로 합치지 �
 
 ## POST /api/analysis — IMAGE
 
-로그인 미구현으로 AccessTokenGuard를 임시 주석 처리했다. Authorization 헤더 없이 요청할 수 있다.
-모든 요청은 임시 사용자 `development-user`로 저장한다. 로그인 구현 후 Guard와 인증 사용자 ID를 복원한다.
+분석 요청은 AuthSessionGuard로 로그인한 사용자와 DB 세션을 검증한다. 명시적인 development 환경에서 인증 헤더가 없는 분석 요청에만 기존 개발용 사용자를 유지한다. 가족 API에는 이 예외가 없다.
+`Authorization: Bearer <accessToken>`이 필수이며 사용자 ID는 검증한 토큰에서 가져온다.
+토큰 발급 방법은 [Auth/User API](auth-user.md)를 참고한다.
 
 요청은 `multipart/form-data`이며 필드는 `type=IMAGE`, `file`이다.
 P0 `AnalysisType`은 IMAGE/TEXT/URL이다. IMAGE는 multipart, TEXT는 JSON을 지원하며 URL은 400으로 거부한다.
@@ -18,6 +19,7 @@ MIME, 확장자, 파일 시그니처 및 크기를 확인한다. sharp 전체 �
 
 ```bash
 curl -X POST http://localhost:3000/api/analysis \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
   -F 'type=IMAGE' -F 'file=@sample.png'
 ```
 
@@ -67,10 +69,11 @@ status는 QUEUED/ANALYZING/COMPLETED/FAILED이다.
 ### 오류
 
 공통 형식: `{ "isSuccess": false, "code": "COMMON400", "message": "...", "result": null }`.
-Analysis Controller에만 필터를 적용해 기존 Health 응답은 유지한다.
+Auth 및 Analysis Controller에 공통 필터를 적용하고 기존 Health 응답은 유지한다.
 
 | HTTP | code        | 상황                                                |
 | ---- | ----------- | --------------------------------------------------- |
+| 401  | AUTH401     | 토큰 오류 또는 폐기·만료된 세션 |
 | 400  | COMMON400   | type/file 누락, IMAGE 이외의 type, 잘못된 multipart |
 | 413  | COMMON413   | 크기 초과                                           |
 | 415  | COMMON415   | MIME/확장자/시그니처 불일치                         |
@@ -88,7 +91,7 @@ IMAGE 유형+MIME+이미지 바이트 SHA-256을 requestHash로 저장하지만 
 
 원본 이미지와 파일 이름은 DB/디스크에 저장하지 않는다. 메모리 버퍼는 성공·실패·검증 실패 후 정리한다.
 검증 이전 multer 거부 시 버퍼는 요청 종료 후 해제된다. 이미지/토큰/민감정보를 로그에 출력하지 않는다.
-현재 userId는 임시 값 `development-user`로 저장하며 Auth/User 연동 후 인증 사용자 ID와 FK를 연결한다.
+인증된 요청은 실제 사용자 ID로 저장한다. 기존 development-user 기록은 유지하며 새 사용자에게 자동 귀속하지 않는다. 기존 행 호환을 위해 분석 테이블에 사용자 FK는 추가하지 않았다.
 분석 근거는 최소 데이터로 JSON에 저장하며 실제 Provider가 원본 개인정보를 근거에 재출력하지 않도록 계약을 확정해야 한다.
 `ANALYSIS_RETENTION_SECONDS`로 expiresAt을 기록한다. 개발 예시 24시간은 확정 정책이 아니다.
 자동 삭제, 기록 저장 동의은 미구현이며 운영 전 확정이 필요하다. expiresAt 경과 자체가 재분석/차감을 유발하지 않는다.
@@ -123,7 +126,7 @@ API 통합 테스트는 Nest/multipart/Swagger를 실제 실행하고 Repository
 대상 내부 엔드포인트는 `POST /internal/v1/image-analyses`이다. 실제 HTTP 호출은 아직 구현하지 않았다.
 `image-analysis-v1.dto.ts`에 AI wire 타입과 BE 공개 projection 타입을 분리하고,
 `ImageAnalysisService.validateV1Response`에 알려진 계약 규칙 검증 진입점을 마련했다.
-기존 `POST /api/analysis` 요청·응답·HTTP 상태·파일 검증·인증 임시 비활성화 상태는 유지한다.
+기존 `POST /api/analysis` 요청·응답·HTTP 상태·파일 검증은 유지한다.
 이 v1 구조 준비 단계에서는 GET 상세 조회를 추가하지 않았다. 이후 #89 구현은 아래 절을 따른다. 멱등성 키는 이전 제거 상태를 유지한다.
 Swagger components에 새 projection을 등록했지만 현재 POST 응답에 이를 추가하지 않는다.
 
@@ -327,7 +330,7 @@ Mock 요청에서도 analysisId/elementId UUID, requestId UUID v4, 미래 UTC RF
 
 ### 범위
 
-기존 공개 POST 응답·인증 임시 비활성화·development-user·멱등성 제거 상태 유지.
+이 절은 과거 구현 기록이다. 현재 POST 인증은 문서 상단의 DB 세션 정책을 따른다.
 기존 Prisma 스키마와 migration 변경 없음. 모델별 저장 whitelist 및 UNIQUE/부분 성공 보존 유지.
 실제 HTTP/추론/Gemini/FE 확장/heatmap 저장/SCREEN crop/큐·재시도/quota 구현 없음.
 

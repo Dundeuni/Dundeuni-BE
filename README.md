@@ -28,7 +28,7 @@ docs/api/               Swagger 미러 API 문서
 ## 기술 스택
 
 - NestJS, TypeScript, PostgreSQL, Prisma
-- JWT Access/Refresh Token, OAuth2
+- JWT Access Token + 회전형 Refresh Token (소셜 OAuth2는 후속 구현)
 - Swagger, class-validator / class-transformer
 - REST 기반 AI 서버 연동, FCM, S3 호환 Object Storage
 - Docker / Docker Compose
@@ -38,19 +38,20 @@ Redis/BullMQ는 분석 요청의 비동기 처리가 실제로 필요해질 때 
 ## 시작하기
 
 ```bash
-npm install
-cp .env.example .env
-npm run prisma:generate
-npm run prisma:migrate
+npm ci
+# Docker Desktop 실행 후 전용 로컬 DB·비밀값·migration 준비
+npm run local:setup
 npm run start:dev
 ```
 
 - Health check: `GET http://localhost:3000/api/health`
 - Swagger: `http://localhost:3000/api/docs`
 
-Analysis의 초기 Prisma schema와 migration이 포함되어 있습니다. PostgreSQL 연결과 실제 JWT_ACCESS_SECRET 및 Analysis 정책 설정 후 실행합니다.
+Auth와 Analysis의 Prisma schema와 migration이 포함되어 있습니다.
+이메일 회원가입·로그인·토큰 갱신·로그아웃·내 정보 조회는 [Auth/User API](docs/api/auth-user.md)를 참고하세요.
+로컬 DB는 127.0.0.1:55432이며 setup은 다른 DB를 변경하지 않습니다.
 
-- 이미지 분석 요청: `POST /api/analysis` (인증 임시 비활성화, multipart IMAGE/file)
+- 이미지 분석 요청: `POST /api/analysis` (Bearer 인증 필수, multipart IMAGE/file)
 - 실제 AI Provider 미연동 상태에서는 `503 / ANALYSIS503`을 반환합니다. Usage는 연동 TODO입니다.
 - 계약과 미확정 정책: [Analysis API](./docs/api/analysis.md)
 - 검증: `npm run build`, `npm run typecheck`, `npm test -- --runInBand`

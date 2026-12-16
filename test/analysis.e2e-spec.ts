@@ -8,6 +8,8 @@ import { Analysis } from '@prisma/client';
 import request from 'supertest';
 import sharp from 'sharp';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { JwtService } from '@nestjs/jwt';
+import { AuthRepository } from '../src/domains/auth/auth.repository';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { AnalysisRepository } from '../src/domains/analysis/analysis.repository';
@@ -16,7 +18,19 @@ import { MockImageAnalysisProvider } from '../src/domains/analysis/mock-image-an
 import { ImageModelsPublicResultDto } from '../src/domains/analysis/image-analysis-v1.dto';
 import { AnalysisUsageService } from '../src/domains/analysis/analysis-usage.service';
 
-const secret = 'test-access-secret';
+const secret = 'test-access-secret-at-least-32-bytes';
+const userId = 'b6969473-5a15-46f9-a68a-bfeab6af7877';
+const sessionId = 'df52c00f-0bfb-4f84-8000-fc3390e51d78';
+const token = new JwtService().sign(
+  { sid: sessionId, tokenUse: 'access' },
+  {
+    secret,
+    subject: userId,
+    issuer: 'dundeuni',
+    audience: 'dundeuni-app',
+    expiresIn: 900,
+  },
+);
 const png = () =>
   Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADElEQVQImWP4//8/AAX+Av5Y8msOAAAAAElFTkSuQmCC',
@@ -129,13 +143,31 @@ describe('IMAGE analysis API', () => {
           ({
             JWT_ACCESS_SECRET: secret,
             AI_REQUEST_TIMEOUT_MS: '100',
-            NODE_ENV: 'development',
+            NODE_ENV: 'test',
             ANALYSIS_MAX_FILE_BYTES: '1024',
             ANALYSIS_RETENTION_SECONDS: '86400',
           })[key],
       })
       .overrideProvider(AnalysisSummaryRepository)
       .useValue(summaries)
+      .overrideProvider(AuthRepository)
+      .useValue({
+        findSession: async (id: string) =>
+          id === sessionId
+            ? {
+                id,
+                userId,
+                revokedAt: null,
+                expiresAt: new Date(Date.now() + 60000),
+                user: {
+                  id: userId,
+                  email: 'analysis@example.com',
+                  nickname: '분석',
+                  createdAt: new Date(),
+                },
+              }
+            : null,
+      })
       .overrideProvider(PrismaService)
       .useValue({})
       .overrideProvider(AnalysisRepository)
@@ -169,7 +201,10 @@ describe('IMAGE analysis API', () => {
   afterAll(async () => {
     await app.close();
   });
-  const post = () => request(app.getHttpServer()).post('/api/analysis');
+  const post = () =>
+    request(app.getHttpServer())
+      .post('/api/analysis')
+      .set('Authorization', `Bearer ${token}`);
   const upload = () =>
     post().field('type', 'IMAGE').attach('file', png(), 'sample.png');
 
@@ -289,17 +324,25 @@ describe('IMAGE analysis API', () => {
     await post().field('type', 'TEXT').field('text', 'example').expect(400);
     expect(provider.analyze).not.toHaveBeenCalled();
   });
-  it('uses the temporary user without an access token', async () => {
+  it('stores the authenticated user instead of the temporary identity', async () => {
     await upload().expect(202);
-    expect([...rows.values()][0].userId).toBe('development-user');
+    expect([...rows.values()][0].userId).toBe(userId);
   });
-  it('temporarily ignores invalid access tokens', async () => {
+  it('rejects missing access tokens before any analysis side effects', async () => {
+    await request(app.getHttpServer())
+      .post('/api/analysis')
+      .field('type', 'IMAGE')
+      .attach('file', png(), 'sample.png')
+      .expect(401);
+    expect(repository.create).not.toHaveBeenCalled();
+  });
+  it('rejects invalid access tokens before any analysis side effects', async () => {
     await post()
       .set('Authorization', 'Bearer invalid')
       .field('type', 'IMAGE')
       .attach('file', png(), 'sample.png')
-      .expect(202);
-    expect([...rows.values()][0].userId).toBe('development-user');
+      .expect(401);
+    expect(repository.create).not.toHaveBeenCalled();
   });
   it('creates a fresh analysis for each request without a key', async () => {
     const first = await upload().expect(202);
@@ -603,8 +646,7 @@ describe('IMAGE analysis API', () => {
     provider.analyze.mockImplementation((request, signal) =>
       new MockImageAnalysisProvider('BOTH_SUCCESS').analyze(request, signal),
     );
-    const response = await request(app.getHttpServer())
-      .post('/api/analysis')
+    const response = await post()
       .field('type', 'IMAGE')
       .attach('file', png(), 'image.png')
       .expect(202);

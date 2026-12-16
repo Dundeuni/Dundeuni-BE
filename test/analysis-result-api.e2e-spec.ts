@@ -1,4 +1,5 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { AuthSessionGuard } from '../src/domains/auth/auth-session.guard';
 import { Test } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
@@ -61,6 +62,7 @@ describe('analysis result GET API', () => {
     const module = await Test.createTestingModule({
       controllers: [AnalysisController],
       providers: [
+        { provide: AuthSessionGuard, useValue: { canActivate: () => false } },
         AnalysisService,
         UploadedImageCleanupInterceptor,
         { provide: AnalysisRepository, useValue: repository },

@@ -23,6 +23,12 @@ const {
 const {
   MockImageAnalysisProvider,
 } = require('../../src/domains/analysis/mock-image-analysis.provider');
+const {
+  AuthSessionGuard,
+} = require('../../src/domains/auth/auth-session.guard');
+const {
+  AnalysisSummaryRepository,
+} = require('../../src/domains/analysis/analysis-summary.repository');
 const { ApiError } = require('../../src/common/http/api-error');
 const url = new URL(process.env.PB23_DB_URL);
 if (!/^pb23_test_\d+$/.test(url.pathname.slice(1)))
@@ -42,6 +48,11 @@ repository.claim = async (...args) => {
   const module = await Test.createTestingModule({
     controllers: [AnalysisController],
     providers: [
+      { provide: AuthSessionGuard, useValue: { canActivate: () => false } },
+      {
+        provide: AnalysisSummaryRepository,
+        useValue: { enqueueSafely: async () => {} },
+      },
       AnalysisService,
       ImageAnalysisService,
       {

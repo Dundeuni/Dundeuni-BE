@@ -16,6 +16,7 @@ import { PhoneAnalysisRepository } from './phone-analysis.repository';
 import { PhoneRiskService } from './phone-risk.service';
 import { ApickPhoneProvider } from './apick-phone.provider';
 import { UploadedImageCleanupInterceptor } from './uploaded-image-cleanup.interceptor';
+import { AuthModule } from '../auth/auth.module';
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { TextAiWorkflowService } from './text-ai-workflow.service';
@@ -40,6 +41,7 @@ import {
 @Module({
   imports: [
     HttpModule,
+    AuthModule,
     MulterModule.registerAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService) => {

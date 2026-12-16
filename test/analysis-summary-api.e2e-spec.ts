@@ -1,7 +1,11 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
-import { createHmac, randomUUID } from 'node:crypto';
+import { AuthSessionGuard } from '../src/domains/auth/auth-session.guard';
+import { AuthTokenService } from '../src/domains/auth/auth-token.service';
+import { AuthRepository } from '../src/domains/auth/auth.repository';
+import { JwtService } from '@nestjs/jwt';
+import { randomUUID } from 'node:crypto';
 import { AnalysisController } from '../src/domains/analysis/analysis.controller';
 import { AnalysisService } from '../src/domains/analysis/analysis.service';
 import { AnalysisSummaryRepository } from '../src/domains/analysis/analysis-summary.repository';
@@ -15,25 +19,34 @@ describe('summary HTTP API', () => {
   let app: INestApplication;
   const id = randomUUID();
   const prisma = { analysis: { findFirst: jest.fn() } };
-  const secret = 'summary-e2e-jwt-secret';
+  const secret = randomUUID();
   const config = new ConfigService({
     NODE_ENV: 'development',
     JWT_ACCESS_SECRET: secret,
   });
-  function token(sub: string) {
-    const header = Buffer.from(JSON.stringify({ alg: 'HS256' })).toString(
-      'base64url',
-    );
-    const payload = Buffer.from(
-      JSON.stringify({ sub, exp: Math.floor(Date.now() / 1000) + 60 }),
-    ).toString('base64url');
-    const body = `${header}.${payload}`;
-    return `${body}.${createHmac('sha256', secret).update(body).digest('base64url')}`;
+  const owner = randomUUID();
+  const sessions = new Map<string, object>();
+  function token(userId: string) {
+    const id = randomUUID();
+    sessions.set(id, {
+      id,
+      userId,
+      user: { id: userId },
+      expiresAt: new Date(Date.now() + 60000),
+    });
+    return app.get(AuthTokenService).issueAccess(userId, id);
   }
   beforeAll(async () => {
     const module = await Test.createTestingModule({
       controllers: [AnalysisController],
       providers: [
+        AuthSessionGuard,
+        AuthTokenService,
+        JwtService,
+        {
+          provide: AuthRepository,
+          useValue: { findSession: (id: string) => sessions.get(id) },
+        },
         AnalysisSummaryRepository,
         UploadedImageCleanupInterceptor,
         { provide: AnalysisService, useValue: {} },
@@ -163,7 +176,7 @@ describe('summary HTTP API', () => {
     const get = () => request(app.getHttpServer()).get(path);
     const databaseRow = {
       id,
-      userId: 'owner',
+      userId: owner,
       expiresAt: new Date(Date.now() + 60000),
       summaryStatus: 'PENDING',
     };
@@ -178,14 +191,14 @@ describe('summary HTTP API', () => {
       await get().expect(401);
       await get().set('Authorization', 'Bearer invalid').expect(401);
       await get()
-        .set('Authorization', `Bearer ${token('other')}`)
+        .set('Authorization', `Bearer ${token(randomUUID())}`)
         .expect(404);
       await get()
-        .set('Authorization', `Bearer ${token('owner')}`)
+        .set('Authorization', `Bearer ${token(owner)}`)
         .expect(200);
       databaseRow.expiresAt = new Date(0);
       await get()
-        .set('Authorization', `Bearer ${token('owner')}`)
+        .set('Authorization', `Bearer ${token(owner)}`)
         .expect(404);
     } finally {
       prisma.analysis.findFirst.mockReset();

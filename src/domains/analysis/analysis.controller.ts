@@ -109,7 +109,7 @@ export class AnalysisController {
   @ApiOperation({
     summary: '이미지 또는 텍스트 분석 요청 생성',
     description:
-      'NODE_ENV=development에서만 인증을 우회하여 development-user로 저장합니다. production 및 그 외 환경은 JWT Bearer 필수이며 JWT sub로 저장합니다. IMAGE는 기존 multipart/form-data이며 부분 실패 202, 전체 실패/타임아웃 503입니다. TEXT 직접 입력은 application/json, 문자 캡처 OCR은 multipart/form-data의 type=TEXT, sourceType=SCREEN_CROP, file입니다. JSON TEXT는 sourceType=DIRECT 또는 생략을 지원합니다. 기본 모드는 AI 호출 없이 QUEUED/202이며 TEXT_AI_PROVIDER=http일 때 동기 AI 처리 후 202를 유지합니다. TEXT는 trim 후 5~3,000자, 미리보기 최대 200자만 보관하며 생성 후 30일 만료입니다. 원문은 저장하지 않습니다. URL은 미지원입니다.',
+      '명시적 development 환경에서 인증 헤더가 없을 때만 development-user로 저장합니다. 그 외에는 Bearer 토큰 및 DB 세션을 검증하고 해당 사용자로 저장합니다. IMAGE는 기존 multipart/form-data이며 부분 실패 202, 전체 실패/타임아웃 503입니다. TEXT 직접 입력은 application/json, 문자 캡처 OCR은 multipart/form-data의 type=TEXT, sourceType=SCREEN_CROP, file입니다. JSON TEXT는 sourceType=DIRECT 또는 생략을 지원합니다. 기본 모드는 AI 호출 없이 QUEUED/202이며 TEXT_AI_PROVIDER=http일 때 동기 AI 처리 후 202를 유지합니다. TEXT는 trim 후 5~3,000자, 미리보기 최대 200자만 보관하며 생성 후 30일 만료입니다. 원문은 저장하지 않습니다. URL은 미지원입니다.',
   })
   @ApiConsumes('multipart/form-data', 'application/json')
   @ApiHeader({
@@ -233,7 +233,7 @@ export class AnalysisController {
   })
   @ApiResponse({
     status: 401,
-    description: 'AUTH401: 개발 환경 외 토큰 없음/무효',
+    description: 'AUTH401: 토큰 또는 DB 세션 무효, 개발 환경 외 토큰 누락',
     schema: errorSchema('AUTH401'),
   })
   @ApiResponse({
