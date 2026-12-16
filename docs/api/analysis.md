@@ -6,8 +6,9 @@ AI 생성·변조 가능성과 사기 위험은 하나의 점수로 합치지 �
 
 ## POST /api/analysis — IMAGE
 
-로그인 미구현으로 AccessTokenGuard를 임시 주석 처리했다. Authorization 헤더 없이 요청할 수 있다.
-모든 요청은 임시 사용자 `development-user`로 저장한다. 로그인 구현 후 Guard와 인증 사용자 ID를 복원한다.
+AuthSessionGuard로 로그인한 사용자와 DB 세션을 검증한다.
+`Authorization: Bearer <accessToken>`이 필수이며 사용자 ID는 검증한 토큰에서 가져온다.
+토큰 발급 방법은 [Auth/User API](auth-user.md)를 참고한다.
 
 요청은 `multipart/form-data`이며 필드는 `type=IMAGE`, `file`이다.
 DB `AnalysisType`은 IMAGE/TEXT/URL을 유지하며 SCREEN/TEXT 및 기존 URL 요청은 현재 400으로 거부한다.
@@ -18,12 +19,13 @@ MIME, 확장자, 파일 시그니처 및 크기를 확인한 후 sharp로 픽셀
 
 ```bash
 curl -X POST http://localhost:3000/api/analysis \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
   -F 'type=IMAGE' -F 'file=@sample.png'
 ```
 
 ### 처리 및 응답
 
-type/파일 검증 → Analysis(QUEUED) 생성
+로그인·세션 검증 → type/파일 검증 → Analysis(QUEUED) 생성
 → Usage 예약 연동 지점 → ANALYZING → Provider 호출 → 결과 저장(COMPLETED)
 → 원본 메모리 정리 → 응답.
 
@@ -67,16 +69,17 @@ status는 QUEUED/ANALYZING/COMPLETED/FAILED이다.
 ### 오류
 
 공통 형식: `{ "isSuccess": false, "code": "COMMON400", "message": "...", "result": null }`.
-Analysis Controller에만 필터를 적용해 기존 Health 응답은 유지한다.
+Auth 및 Analysis Controller에 공통 필터를 적용하고 기존 Health 응답은 유지한다.
 
-| HTTP | code        | 상황                                                |
-| ---- | ----------- | --------------------------------------------------- |
+| HTTP | code        | 상황                                                                |
+| ---- | ----------- | ------------------------------------------------------------------- |
 | 400  | COMMON400   | type/file 누락, 빈/손상 이미지, IMAGE 이외의 type, 잘못된 multipart |
-| 413  | COMMON413   | 크기 초과                                           |
-| 415  | COMMON415   | MIME/확장자/시그니처 불일치                         |
-| 429  | USAGE429    | 이용량 초과 (Usage 연동 후 실제 적용)               |
-| 503  | ANALYSIS503 | Provider 미연동/장애/잘못된 결과                    |
-| 500  | COMMON500   | DB 저장 실패, 내부 오류, 정책/인증 설정 누락        |
+| 401  | AUTH401     | 토큰 누락·변조·만료 또는 폐기된 세션                                |
+| 413  | COMMON413   | 크기 초과                                                           |
+| 415  | COMMON415   | MIME/확장자/시그니처 불일치                                         |
+| 429  | USAGE429    | 이용량 초과 (Usage 연동 후 실제 적용)                               |
+| 503  | ANALYSIS503 | Provider 미연동/장애/잘못된 결과                                    |
+| 500  | COMMON500   | DB 저장 실패, 내부 오류, 정책/인증 설정 누락                        |
 
 ### DB·개인정보
 
@@ -88,7 +91,7 @@ IMAGE 유형+MIME+이미지 바이트 SHA-256을 requestHash로 저장하지만 
 
 원본 이미지와 파일 이름은 DB/디스크에 저장하지 않는다. 메모리 버퍼는 성공·실패·검증 실패 후 정리한다.
 검증 이전 multer 거부 시 버퍼는 요청 종료 후 해제된다. 이미지/토큰/민감정보를 로그에 출력하지 않는다.
-현재 userId는 임시 값 `development-user`로 저장하며 Auth/User 연동 후 인증 사용자 ID와 FK를 연결한다.
+현재 userId는 인증한 실제 사용자 ID로 저장한다. 기존 development-user 기록은 유지하며 새 사용자에게 자동 귀속하지 않는다. 기존 행 호환을 위해 분석 테이블에 사용자 FK는 추가하지 않았다.
 분석 근거는 최소 데이터로 JSON에 저장하며 실제 Provider가 원본 개인정보를 근거에 재출력하지 않도록 계약을 확정해야 한다.
 `ANALYSIS_RETENTION_SECONDS`로 expiresAt을 기록한다. 개발 예시 24시간은 확정 정책이 아니다.
 자동 삭제, 기록 저장 동의은 미구현이며 운영 전 확정이 필요하다. expiresAt 경과 자체가 재분석/차감을 유발하지 않는다.
@@ -98,7 +101,7 @@ IMAGE 유형+MIME+이미지 바이트 SHA-256을 requestHash로 저장하지만 
 - `IMAGE_ANALYSIS_PROVIDER`: 실제 AI 분석 연결. 랜덤/고정 가짜 결과 없음.
 - `AnalysisUsageService`: IMAGE 1회 예약/차감. analysisId 기준 중복 방지와 실패 복구를 실제 Usage 시스템에 연결. 현재 차감 없음.
 - 실제 Usage와 Analysis 간 원자성/실패 복구 정책 확정. 구독 시스템은 이번 범위에서 구현하지 않음.
-- aiRiskLevel enum, 인증 issuer/audience, 파일 크기, 기록 동의·보관·삭제 정책 확정.
+- aiRiskLevel enum, 파일 크기, 기록 동의·보관·삭제 정책 확정.
 - TEXT/URL 분석과 GET /api/analysis/{analysisId}는 후속 구현.
 
 ### 설치/검증
@@ -122,7 +125,7 @@ API 통합 테스트는 Nest/multipart/Swagger를 실제 실행하고 Repository
 대상 내부 엔드포인트는 `POST /internal/v1/image-analyses`이다. 실제 HTTP 호출은 아직 구현하지 않았다.
 `image-analysis-v1.dto.ts`에 AI wire 타입과 BE 공개 projection 타입을 분리하고,
 `ImageAnalysisService.validateV1Response`에 알려진 계약 규칙 검증 진입점을 마련했다.
-기존 `POST /api/analysis` 요청·응답·HTTP 상태·파일 검증·인증 임시 비활성화 상태는 유지한다.
+기존 `POST /api/analysis` 요청·응답·파일 검증은 유지한다. 로컬 인증 추가 후에는 Bearer 토큰과 유효한 세션이 필수다.
 GET 상세 조회는 기존에도 미구현이며 이번 작업에서도 추가하지 않는다. 멱등성 키는 이전 제거 상태를 유지한다.
 Swagger components에 새 projection을 등록했지만 현재 POST 응답에 이를 추가하지 않는다.
 

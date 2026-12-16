@@ -72,6 +72,7 @@ model Analysis {
   summaryModel      String?
   summarizedAt      DateTime?
 
+  @@index([userId, status, completedAt])
   @@map("analysis_requests")
 }
 
@@ -93,4 +94,110 @@ model AnalysisModelResult {
 
   @@unique([analysisId, kind])
   @@map("analysis_model_results")
+}
+
+enum FamilyRole {
+  ADMIN
+  MEMBER
+}
+
+enum FamilySyncMode {
+  IMMEDIATE
+  HOURLY
+  DAILY
+}
+
+model FamilyGroup {
+  id          String             @id @default(uuid()) @db.Uuid
+  name        String
+  ownerId     String             @unique
+  createdAt   DateTime           @default(now())
+  syncMode    FamilySyncMode     @default(IMMEDIATE)
+  members     FamilyMember[]
+  invitations FamilyInvitation[]
+  safeCode    FamilySafeCode?
+
+  @@map("family_groups")
+}
+
+model FamilySafeCode {
+  familyId     String      @id @db.Uuid
+  family       FamilyGroup @relation(fields: [familyId], references: [id], onDelete: Cascade)
+  questionId   String
+  questionText String
+  answerHash   String
+  updatedAt    DateTime    @updatedAt
+
+  @@map("family_safe_codes")
+}
+
+model FamilyMember {
+  userId         String      @id
+  familyId       String      @db.Uuid
+  family         FamilyGroup @relation(fields: [familyId], references: [id], onDelete: Cascade)
+  role           FamilyRole
+  slot           Int
+  joinedAt       DateTime    @default(now())
+  sharingEnabled Boolean     @default(false)
+  consentedAt    DateTime?
+  consentVersion String?
+
+  dangerNotificationsEnabled  Boolean @default(false)
+  cautionNotificationsEnabled Boolean @default(false)
+  sosNotificationsEnabled     Boolean @default(false)
+
+  @@unique([familyId, slot])
+  @@map("family_members")
+}
+
+model FamilyInvitation {
+  id          String      @id @default(uuid()) @db.Uuid
+  familyId    String      @db.Uuid
+  family      FamilyGroup @relation(fields: [familyId], references: [id], onDelete: Cascade)
+  activeCode  String?     @unique
+  activeGroup String?     @unique @db.Uuid
+  expiresAt   DateTime
+  usedAt      DateTime?
+  revokedAt   DateTime?
+
+  @@index([familyId])
+  @@index([expiresAt])
+  @@map("family_invitations")
+}
+
+model FamilyInvitationAttempt {
+  key          String    @id
+  windowEndsAt DateTime
+  failures     Int       @default(0)
+  requests     Int       @default(0)
+  blockedUntil DateTime?
+
+  @@index([windowEndsAt])
+  @@map("family_invitation_attempts")
+}
+
+model User {
+  id           String        @id @default(uuid()) @db.Uuid
+  email        String        @unique @db.VarChar(254)
+  nickname     String        @db.VarChar(30)
+  passwordHash String
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  sessions     AuthSession[]
+
+  @@map("users")
+}
+
+model AuthSession {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique @db.Char(64)
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@index([userId, expiresAt])
+  @@map("auth_sessions")
 }
