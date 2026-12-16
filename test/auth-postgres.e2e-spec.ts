@@ -13,7 +13,9 @@ import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import request from 'supertest';
+import sharp = require('sharp');
 import { AppModule } from '../src/app.module';
+import { AuthMailService } from '../src/domains/auth/auth-mail.service';
 import { PrismaService } from '../src/prisma/prisma.service';
 
 const dbDescribe = process.env.AUTH_TEST_DATABASE_URL
@@ -30,6 +32,8 @@ dbDescribe('Local auth with real PostgreSQL (isolated database)', () => {
     password: 'database-password-123',
     nickname: 'DB테스트',
   };
+  const delivered = new Map<string, string>();
+  let mailFails = false;
   const saved: Record<string, string | undefined> = {};
   beforeAll(async () => {
     const url = new URL(process.env.AUTH_TEST_DATABASE_URL!);
@@ -44,6 +48,8 @@ dbDescribe('Local auth with real PostgreSQL (isolated database)', () => {
       'JWT_ACCESS_SECRET',
       'ANALYSIS_MAX_FILE_BYTES',
       'ANALYSIS_RETENTION_SECONDS',
+      'AI_PROVIDER',
+      'GEMINI_SUMMARY_ENABLED',
     ])
       saved[key] = process.env[key];
     Object.assign(process.env, {
@@ -51,6 +57,8 @@ dbDescribe('Local auth with real PostgreSQL (isolated database)', () => {
       JWT_ACCESS_SECRET: 'postgres-auth-test-secret-at-least-32-bytes',
       ANALYSIS_MAX_FILE_BYTES: '10485760',
       ANALYSIS_RETENTION_SECONDS: '86400',
+      AI_PROVIDER: 'unavailable',
+      GEMINI_SUMMARY_ENABLED: 'false',
     });
     execFileSync(
       process.execPath,
@@ -59,6 +67,13 @@ dbDescribe('Local auth with real PostgreSQL (isolated database)', () => {
     );
     db = new PrismaClient({ datasourceUrl: url.toString() });
     const module = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(AuthMailService)
+      .useValue({
+        sendCode: async (email: string, code: string) => {
+          if (mailFails) throw new Error('SMTP unavailable');
+          delivered.set(email, code);
+        },
+      })
       .overrideProvider(PrismaService)
       .useValue(db)
       .compile();
@@ -98,6 +113,13 @@ dbDescribe('Local auth with real PostgreSQL (isolated database)', () => {
   });
   const post = (route: string) =>
     request(app.getHttpServer()).post(`/api/auth/${route}`);
+  const emailProof = async (email: string) => {
+    await post('email/send-code').send({ email }).expect(200);
+    const res = await post('email/verify-code')
+      .send({ email, code: delivered.get(email.toLowerCase()) })
+      .expect(200);
+    return res.body.result.emailVerificationToken as string;
+  };
   let first: {
     accessToken: string;
     refreshToken: string;
@@ -118,7 +140,16 @@ dbDescribe('Local auth with real PostgreSQL (isolated database)', () => {
     ).toContain('users_email_normalized_check');
   });
   it('persists a user and hashed session through actual HTTP signup', async () => {
-    first = (await post('signup').send(account).expect(201)).body.result;
+    const emailVerificationToken = await emailProof(account.email);
+    first = (
+      await post('signup')
+        .send({ ...account, emailVerificationToken })
+        .expect(201)
+    ).body.result;
+    const proof = await db.emailVerification.findUniqueOrThrow({
+      where: { email: account.email },
+    });
+    expect(proof.proofHash).toBeNull();
     const user = await db.user.findUniqueOrThrow({
       where: { email: account.email },
     });
@@ -133,13 +164,17 @@ dbDescribe('Local auth with real PostgreSQL (isolated database)', () => {
       .set('Authorization', `Bearer ${first.accessToken}`)
       .expect(200);
   });
-  it('returns 409 for concurrent normalized duplicate registrations without orphan sessions', async () => {
-    const dto = { ...account, email: 'race@example.com' };
+  it('allows one concurrent normalized registration per email proof without orphan sessions', async () => {
+    const dto = {
+      ...account,
+      email: 'race@example.com',
+      emailVerificationToken: await emailProof('race@example.com'),
+    };
     const results = await Promise.all([
       post('signup').send(dto),
       post('signup').send({ ...dto, email: 'RACE@EXAMPLE.COM' }),
     ]);
-    expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+    expect(results.map((r) => r.status).sort()).toEqual([201, 400]);
     const user = await db.user.findUniqueOrThrow({
       where: { email: dto.email },
     });
@@ -192,10 +227,11 @@ dbDescribe('Local auth with real PostgreSQL (isolated database)', () => {
       .send({ email: account.email, password: account.password })
       .expect(200);
     expect(res.body.result.user.id).toBe(first.user.id);
-    const png = Buffer.from(
-      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADElEQVQImWP4//8/AAX+Av5Y8msOAAAAAElFTkSuQmCC',
-      'base64',
-    );
+    const png = await sharp({
+      create: { width: 32, height: 32, channels: 3, background: '#ffffff' },
+    })
+      .png()
+      .toBuffer();
     // With no AI provider configured, failure is expected, but ownership must be real.
     await request(app.getHttpServer())
       .post('/api/analysis')
@@ -349,5 +385,118 @@ dbDescribe('Local auth with real PostgreSQL (isolated database)', () => {
       data: { expiresAt: new Date(Date.now() - 1000) },
     });
     await logout(session.accessToken).expect(401);
+  });
+  it('requires email proof, binds it to the email and rejects expired proof', async () => {
+    const email = 'proof@example.com';
+    const dto = { ...account, email };
+    await post('signup').send(dto).expect(400);
+    await post('signup')
+      .send({ ...dto, emailVerificationToken: '0'.repeat(64) })
+      .expect(400);
+    const token = await emailProof(email);
+    await post('signup')
+      .send({
+        ...dto,
+        email: 'other@example.com',
+        emailVerificationToken: token,
+      })
+      .expect(400);
+    await db.emailVerification.update({
+      where: { email },
+      data: { proofExpiresAt: new Date(0) },
+    });
+    await post('signup')
+      .send({ ...dto, emailVerificationToken: token })
+      .expect(400);
+    expect(await db.user.findUnique({ where: { email } })).toBeNull();
+  });
+  it('normalizes delivery, stores only hashes, limits resend and rejects code reuse', async () => {
+    const email = 'delivery@example.com';
+    const sent = await post('email/send-code')
+      .send({ email: ' DELIVERY@EXAMPLE.COM ' })
+      .expect(200);
+    expect(sent.body.result).toEqual({ expiresIn: 300, resendAfter: 60 });
+    const code = delivered.get(email)!;
+    expect(code).toMatch(/^[0-9]{6}$/);
+    const row = await db.emailVerification.findUniqueOrThrow({
+      where: { email },
+    });
+    expect(row.codeHash).not.toBe(code);
+    expect(row.codeHash).toHaveLength(64);
+    await post('email/send-code').send({ email }).expect(429);
+    const proof = await post('email/verify-code')
+      .send({ email, code })
+      .expect(200);
+    expect(proof.body.result.emailVerificationToken).toMatch(/^[a-f0-9]{64}$/);
+    await post('email/verify-code').send({ email, code }).expect(400);
+  });
+  it('commits failed attempts and blocks the correct code after five wrong guesses', async () => {
+    const email = 'attempts@example.com';
+    await post('email/send-code').send({ email }).expect(200);
+    const code = delivered.get(email)!;
+    const wrong = code === '000000' ? '111111' : '000000';
+    for (let i = 0; i < 5; i++)
+      await post('email/verify-code').send({ email, code: wrong }).expect(400);
+    await post('email/verify-code').send({ email, code }).expect(400);
+    expect(
+      (await db.emailVerification.findUniqueOrThrow({ where: { email } }))
+        .attempts,
+    ).toBe(5);
+  });
+  it('rejects expired codes and invalidates old proof on resend', async () => {
+    const email = 'resend@example.com';
+    const proof = await emailProof(email);
+    await db.emailVerification.update({
+      where: { email },
+      data: { sentAt: new Date(0) },
+    });
+    await post('email/send-code').send({ email }).expect(200);
+    await post('signup')
+      .send({ ...account, email, emailVerificationToken: proof })
+      .expect(400);
+    await db.emailVerification.update({
+      where: { email },
+      data: { expiresAt: new Date(0) },
+    });
+    await post('email/verify-code')
+      .send({ email, code: delivered.get(email) })
+      .expect(400);
+  });
+  it('serializes concurrent send and verification requests', async () => {
+    const email = 'parallel@example.com';
+    const sends = await Promise.all([
+      post('email/send-code').send({ email }),
+      post('email/send-code').send({ email }),
+    ]);
+    expect(sends.map((r) => r.status).sort()).toEqual([200, 429]);
+    const verifies = await Promise.all(
+      [0, 1].map(() =>
+        post('email/verify-code').send({ email, code: delivered.get(email) }),
+      ),
+    );
+    expect(verifies.map((r) => r.status).sort()).toEqual([200, 400]);
+  });
+  it('rolls back a failed mail delivery and enforces the hourly email limit', async () => {
+    const email = 'failure@example.com';
+    const proof = await emailProof(email);
+    await db.emailVerification.update({
+      where: { email },
+      data: { sentAt: new Date(0) },
+    });
+    mailFails = true;
+    try {
+      await post('email/send-code').send({ email }).expect(500);
+    } finally {
+      mailFails = false;
+    }
+    expect(
+      (await db.emailVerification.findUniqueOrThrow({ where: { email } }))
+        .proofHash,
+    ).toBe(hashRefreshToken(proof));
+    await db.emailVerification.update({
+      where: { email },
+      data: { sendCount: 5 },
+    });
+    await post('email/send-code').send({ email }).expect(429);
   });
 });

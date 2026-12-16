@@ -85,6 +85,7 @@ class MemoryRepository {
 const secret = 'local-auth-test-secret-at-least-32-bytes';
 const account = {
   email: 'tester@example.com',
+  emailVerificationToken: 'a'.repeat(64),
   password: 'local-password-123',
   nickname: '든든이',
 };

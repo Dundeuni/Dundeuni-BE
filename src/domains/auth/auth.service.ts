@@ -48,6 +48,7 @@ export class AuthService {
     const user = await this.repository.createUser(
       { id, email: dto.email, nickname: dto.nickname, passwordHash },
       { id: sessionId, tokenHash: hashRefreshToken(refreshToken), expiresAt },
+      hashRefreshToken(dto.emailVerificationToken),
     );
     return this.result(user, accessToken, refreshToken, expiresAt);
   }

@@ -18,6 +18,15 @@ export class LoginDto {
 }
 
 export class SignupDto extends LoginDto {
+  @ApiProperty({
+    description: '이메일 인증번호 확인 후 받은 일회용 토큰',
+    pattern: '^[a-f0-9]{64}$',
+    writeOnly: true,
+  })
+  @IsString()
+  @Matches(/^[a-f0-9]{64}$/)
+  emailVerificationToken!: string;
+
   @ApiProperty({ example: '든든이', minLength: 2, maxLength: 30 })
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim() : value,

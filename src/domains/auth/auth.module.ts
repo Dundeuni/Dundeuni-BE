@@ -9,6 +9,8 @@ import { AuthTokenService } from './auth-token.service';
 import { PasswordService } from './password.service';
 import { AuthSessionGuard, LogoutGuard } from './auth-session.guard';
 import { AuthRateLimitGuard } from './auth-rate-limit.guard';
+import { AuthEmailService } from './auth-email.service';
+import { AuthMailService } from './auth-mail.service';
 
 @Module({
   imports: [ConfigModule, JwtModule.register({})],
@@ -16,6 +18,8 @@ import { AuthRateLimitGuard } from './auth-rate-limit.guard';
   providers: [
     PrismaService,
     AuthService,
+    AuthEmailService,
+    AuthMailService,
     AuthRepository,
     AuthTokenService,
     PasswordService,

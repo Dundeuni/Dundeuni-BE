@@ -17,10 +17,31 @@ export class AuthRepository {
   async createUser(
     user: { id: string; email: string; nickname: string; passwordHash: string },
     session: { id: string; tokenHash: string; expiresAt: Date },
+    emailProofHash: string,
   ): Promise<User> {
     try {
-      return await this.prisma.user.create({
-        data: { ...user, sessions: { create: session } },
+      return await this.prisma.$transaction(async (tx) => {
+        const proof = await tx.emailVerification.updateMany({
+          where: {
+            email: user.email,
+            proofHash: emailProofHash,
+            proofExpiresAt: { gt: new Date() },
+          },
+          data: {
+            proofHash: null,
+            proofExpiresAt: null,
+            expiresAt: new Date(0),
+          },
+        });
+        if (proof.count !== 1)
+          throw new ApiError(
+            400,
+            'AUTH400',
+            '이메일 인증이 필요하거나 인증이 만료되었습니다.',
+          );
+        return tx.user.create({
+          data: { ...user, sessions: { create: session } },
+        });
       });
     } catch (error) {
       if (

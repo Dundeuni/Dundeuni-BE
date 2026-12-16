@@ -48,7 +48,7 @@ npm run start:dev
 - Swagger: `http://localhost:3000/api/docs`
 
 Auth와 Analysis의 Prisma schema와 migration이 포함되어 있습니다.
-이메일 회원가입·로그인·토큰 갱신·로그아웃·내 정보 조회는 [Auth/User API](docs/api/auth-user.md)를 참고하세요.
+이메일 인증번호 발송·확인, 회원가입·로그인·토큰 갱신·로그아웃·내 정보 조회는 [Auth/User API](docs/api/auth-user.md)를 참고하세요.
 로컬 DB는 127.0.0.1:55432이며 setup은 다른 DB를 변경하지 않습니다.
 
 - 이미지 분석 요청: `POST /api/analysis` (Bearer 인증 필수, multipart IMAGE/file)
@@ -56,6 +56,8 @@ Auth와 Analysis의 Prisma schema와 migration이 포함되어 있습니다.
 - 계약과 미확정 정책: [Analysis API](./docs/api/analysis.md)
 - 검증은 `npm run typecheck`, `npm run lint`, `npm run build`, `npm test -- --runInBand` 순서로 실행합니다. ESLint 9는 `src/**/*.ts`를 검사하고 `npm run lint:fix`로만 자동 수정합니다.
 - 외부 AI를 호출하는 테스트는 기본적으로 건너뜁니다. [실제 AI 연동 조건](docs/AI-TEXT-INTEGRATION-E2E.md#실행-방법)을 참고하세요.
+
+로컬 이메일은 Mailpit(`http://localhost:8025`)에서 확인합니다. 기존 `.env`에 SMTP 설정을 추가하고 신규 migration을 적용해야 합니다. [로컬 이메일 테스트 방법](docs/api/auth-user.md#로컬에서-메일-확인)을 참고하세요.
 
 ## 협업
 

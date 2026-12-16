@@ -16,6 +16,8 @@ import {
 } from '@nestjs/swagger';
 import { ApiErrorFilter } from '../../common/http/api-error';
 import { AuthService } from './auth.service';
+import { AuthEmailService } from './auth-email.service';
+import { SendEmailCodeDto, VerifyEmailCodeDto } from './auth-email.dto';
 import {
   AuthRequest,
   AuthSessionGuard,
@@ -50,14 +52,68 @@ const success = <T>(code: string, message: string, result: T) => ({
 })
 @ApiResponse({ status: 500, description: 'COMMON500: DB 또는 서버 설정 오류' })
 export class AuthController {
-  constructor(private readonly service: AuthService) {}
+  constructor(
+    private readonly service: AuthService,
+    private readonly emailService: AuthEmailService,
+  ) {}
+
+  @Post('email/send-code')
+  @HttpCode(200)
+  @UseGuards(AuthRateLimitGuard)
+  @ApiOperation({ summary: '회원가입 이메일 인증번호 발송' })
+  @ApiResponse({
+    status: 200,
+    description:
+      'result: { expiresIn: 300, resendAfter: 60 }. 인증번호는 이메일로만 전송됩니다.',
+  })
+  @ApiResponse({
+    status: 429,
+    description: 'AUTH429: 재발송 대기 또는 발송 한도 초과',
+  })
+  @ApiResponse({
+    status: 503,
+    description: 'AUTH503: SMTP 미설정 또는 발송 실패',
+  })
+  async sendEmailCode(@Body() dto: SendEmailCodeDto) {
+    return success(
+      'AUTH200',
+      '인증번호를 발송했습니다.',
+      await this.emailService.send(dto.email),
+    );
+  }
+
+  @Post('email/verify-code')
+  @HttpCode(200)
+  @UseGuards(AuthRateLimitGuard)
+  @ApiOperation({
+    summary: '이메일 인증번호 확인',
+    description:
+      '성공 시 10분 동안 한 번만 사용할 수 있는 emailVerificationToken을 반환합니다. 회원가입 시 함께 제출합니다.',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'result: { emailVerificationToken: string, expiresIn: 600 }',
+  })
+  @ApiResponse({
+    status: 400,
+    description:
+      'AUTH400: 잘못된 번호, 만료, 5회 시도 초과 또는 이미 확인한 번호',
+  })
+  async verifyEmailCode(@Body() dto: VerifyEmailCodeDto) {
+    return success(
+      'AUTH200',
+      '이메일 인증이 완료되었습니다.',
+      await this.emailService.verify(dto.email, dto.code),
+    );
+  }
 
   @Post('signup')
   @HttpCode(201)
   @UseGuards(AuthRateLimitGuard)
   @ApiOperation({
     summary: '이메일 회원가입 및 자동 로그인',
-    description: '소셜 로그인·이메일 소유권 인증은 별도 범위입니다.',
+    description:
+      '이메일 인증번호 확인 후 발급받은 emailVerificationToken이 필요합니다. 소셜 로그인은 별도 범위입니다.',
   })
   @ApiResponse({ status: 201, type: TokenResponseDto })
   @ApiResponse({ status: 409, description: 'AUTH409: 이미 사용 중인 이메일' })

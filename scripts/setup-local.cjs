@@ -39,7 +39,7 @@ try {
   }
   execFileSync(
     'docker',
-    ['compose', '-f', 'compose.local.yml', 'up', '-d', '--wait', 'postgres'],
+    ['compose', '-f', 'compose.local.yml', 'up', '-d', '--wait', 'postgres', 'mailpit'],
     { stdio: 'inherit' },
   );
   const env = { ...process.env, ...settings };

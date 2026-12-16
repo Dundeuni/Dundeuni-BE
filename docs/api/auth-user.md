@@ -1,6 +1,6 @@
 # Local Auth/User API
 
-이메일·비밀번호 인증을 구현한다. 카카오/구글 로그인, 이메일 소유권 인증, 비밀번호 재설정, 회원 탈퇴는 이번 범위가 아니다. 이메일 인증 전에는 가족 초대 등에서 이메일 소유권을 신뢰하지 않는다. 소셜 로그인은 제공자 고유 ID를 별도로 저장하고 이메일 일치만으로 기존 계정을 자동 연결하지 않아야 한다.
+이메일 인증번호 발송·확인과 이메일·비밀번호 인증을 구현한다. 신규 가입은 이메일 인증이 필수다. 기존 계정의 로그인은 변경하지 않는다. 카카오/구글 로그인, 비밀번호 재설정, 회원 탈퇴는 이번 범위가 아니다. 기존 계정의 이메일은 소유권이 검증됐다고 소급해서 간주하지 않는다. 소셜 로그인은 제공자 고유 ID를 별도로 저장하고 이메일 일치만으로 기존 계정을 자동 연결하지 않아야 한다.
 
 ## 로컬 실행
 
@@ -24,11 +24,51 @@ npm run start:dev
 
 | Method | Path                | 인증                | 동작                        |
 | ------ | ------------------- | ------------------- | --------------------------- |
+| POST | `/api/auth/email/send-code` | 없음 | 인증번호 발송, 200 |
+| POST | `/api/auth/email/verify-code` | 없음 | 인증번호 확인, 200 |
 | POST   | `/api/auth/signup`  | 없음                | 회원가입 + 자동 로그인, 201 |
 | POST   | `/api/auth/login`   | 없음                | 이메일 로그인, 200          |
 | POST   | `/api/auth/refresh` | Refresh Token 본문  | 토큰 쌍 갱신, 200           |
 | GET    | `/api/auth/me`      | Bearer Access Token | 현재 사용자, 200            |
 | POST   | `/api/auth/logout`  | Bearer Access Token | 현재 세션 폐기, 200         |
+
+### 이메일 인증
+
+1. `POST /api/auth/email/send-code`에 `{ "email": "tester@example.com" }`을 전송한다.
+   성공 응답의 `result`는 `{ "expiresIn": 300, "resendAfter": 60 }`. 번호는 응답이나 로그에 포함하지 않고 이메일로만 발송한다.
+2. `POST /api/auth/email/verify-code`에 `{ "email": "tester@example.com", "code": "123456" }`을 전송한다.
+   성공 응답의 `result`는 `{ "emailVerificationToken": "64자리 소문자 16진수", "expiresIn": 600 }`.
+3. 가입 요청에 `emailVerificationToken`을 함께 넣는다. 토큰은 해당 이메일에만 유효하며, 사용자·세션 생성과 같은 DB 트랜잭션에서 한 번만 소비된다.
+
+번호 유효 기간은 5분, 잘못된 번호를 포함해 최대 5회 확인 가능하다. 확인된 번호는 재사용할 수 없다. 재발송 간격은 60초, 이메일별 시간당 최대 5회다. DB에 번호는 HMAC-SHA256, 가입 인증 토큰은 SHA-256으로만 보관한다. 재발송은 이전 번호와 가입 인증 토큰을 무효화한다. SMTP 발송 실패 시 DB 변경을 롤백한다. 같은 이메일의 동시 발송은 PostgreSQL 트랜잭션 잠금으로 직렬화한다.
+
+- `400 / AUTH400`: 번호 오류·만료·시도 초과·번호 재사용, 가입 인증 토큰 불일치·만료·사용 완료.
+- `400 / COMMON400`: 이메일·번호·토큰 형식 오류.
+- `429 / AUTH429`: 60초 재발송 대기, 시간당 발송 한도 또는 IP별 인증 요청 한도.
+- `503 / AUTH503`: SMTP 미설정 또는 발송 실패.
+- 이메일·토큰·번호를 URL이나 로그에 기록하지 않는다. 기존 IP 제한은 단일 프로세스 기준이며, 외부 공개 시 공유 IP 제한기도 필요하다.
+- `email_verifications`는 이메일별 한 행을 유지한다. 만료된 번호는 검증되지 않는다. 개인정보 보관 정책에 따라 시간당 제한 창과 인증 유효 기간이 모두 지난 행을 주기적으로 삭제한다.
+
+#### 로컬에서 메일 확인
+
+기존 `.env`에는 아래 값을 추가한다(`local:setup`은 기존 파일을 덮어쓰지 않는다).
+
+```dotenv
+SMTP_HOST=127.0.0.1
+SMTP_PORT=1025
+SMTP_FROM="든든이 <no-reply@dundeuni.local>"
+SMTP_USER=
+SMTP_PASSWORD=
+```
+
+```bash
+docker compose -f compose.local.yml up -d mailpit
+npm run prisma:generate
+npm run prisma:migrate
+npm run start:dev
+```
+
+Swagger에서 인증번호를 요청한 후 `http://localhost:8025`에서 메일을 확인한다. Mailpit은 실제 수신함에 전달하지 않는 로컬 SMTP 수신함이다. 실제 이메일 발송 테스트는 `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, `SMTP_USER`, `SMTP_PASSWORD`를 사용하는 SMTP 제공자 설정으로 변경한다. 포트 465는 TLS, 587은 STARTTLS이며 운영에서는 TLS를 강제한다. TLS 인증서 검증을 해제하지 않는다. 가입 전에 인증 토큰을 받아 전달하도록 프런트도 연결해야 한다.
 
 ### 가입
 
@@ -36,11 +76,12 @@ npm run start:dev
 {
   "email": "tester@example.com",
   "password": "local-password-123",
-  "nickname": "든든이"
+  "nickname": "든든이",
+  "emailVerificationToken": "인증번호 확인 API에서 받은 64자리 토큰"
 }
 ```
 
-이메일은 앞뒤 공백 제거·소문자화, 최대 254자. 비밀번호는 10~128자로 앞뒤 공백을 보존하며 임의 절단하지 않는다. 닉네임은 앞뒤 공백 제거 후 2~30자, 제어문자 불가. 이메일 UNIQUE 충돌은 동시 가입에서도 409. 비밀번호·해시·Refresh Token은 로그에 기록하지 않는다.
+이메일은 앞뒤 공백 제거·소문자화, 최대 254자. 비밀번호는 10~128자로 앞뒤 공백을 보존하며 임의 절단하지 않는다. 닉네임은 앞뒤 공백 제거 후 2~30자, 제어문자 불가. 이미 가입된 이메일은 409. 같은 인증 토큰을 사용한 동시 가입은 한 요청만 성공하며 다른 요청은 400 또는 이미 가입된 경우 409다. 비밀번호·해시·Refresh Token은 로그에 기록하지 않는다.
 
 ### 로그인
 
@@ -131,4 +172,4 @@ AUTH_TEST_DATABASE_URL='postgresql://dundeuni:dundeuni@127.0.0.1:55432/dundeuni?
 
 운영 환경은 별도 TLS·DB 백업·접근 제한·배포 비밀값·다중 서버 요청 제한을 갖춘 후 사용한다. 카카오·구글은 실제로 구현하지 않았고 가짜 토큰이나 성공 응답도 제공하지 않는다.
 
-검증 환경에서 TypeScript 검사, Nest 빌드, HTTP·실제 PostgreSQL 테스트 96개가 통과했다. 기존 `V1_DB_TEST` 전용 11개는 별도 활성화 조건으로 제외했다. 저장소의 ESLint 9 설정 파일이 없어 기존 `npm run lint`는 실행되지 않으며, 변경 파일은 Prettier 검사를 통과했다. 실제 Android 연동·소셜 로그인·운영 배포는 검증 범위에 포함하지 않는다.
+인증 테스트는 HTTP 계약, SMTP 프로토콜 발송, 실제 PostgreSQL에서 번호 만료·시도 제한·동시 요청·일회용 가입 인증을 검증한다. PostgreSQL 테스트는 위 환경변수를 지정해야 실행된다. 실제 Android 연동·외부 메일 제공자의 수신함 도착·소셜 로그인·운영 배포는 별도 검증이 필요하다.
