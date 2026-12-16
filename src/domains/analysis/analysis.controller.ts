@@ -1,10 +1,8 @@
+import { AuthRequest, AuthSessionGuard } from '../auth/auth-session.guard';
 import { AnalysisSummaryRepository } from './analysis-summary.repository';
-import { Request } from 'express';
 import { analysisRequestBody } from './analysis.swagger';
-import { RequestUserGuard } from '../../common/auth/request-user.guard';
 import { UseGuards } from '@nestjs/common';
 import { ApiBearerAuth } from '@nestjs/swagger';
-import { AuthenticatedRequest } from '../../common/auth/access-token.guard';
 import {
   Body,
   Get,
@@ -57,7 +55,7 @@ function errorSchema(code: string) {
 @ApiTags('Analysis')
 @ApiBearerAuth()
 @Controller('analysis')
-@UseGuards(RequestUserGuard)
+@UseGuards(AuthSessionGuard)
 @UseFilters(ApiErrorFilter)
 export class AnalysisController {
   constructor(
@@ -81,9 +79,9 @@ export class AnalysisController {
   @ApiResponse({ status: 500, description: 'COMMON500: DB/내부 오류' })
   getResult(
     @Param('analysisId', new ParseUUIDPipe()) id: string,
-    @Req() request: Request & { user?: { id: string } },
+    @Req() request: AuthRequest,
   ) {
-    return this.service.findOne(request.user?.id ?? 'development-user', id);
+    return this.service.findOne(request.user.id, id);
   }
 
   @Get(':analysisId/summary')
@@ -103,9 +101,9 @@ export class AnalysisController {
   @ApiResponse({ status: 500, description: 'COMMON500: DB/내부 오류' })
   getSummary(
     @Param('analysisId', new ParseUUIDPipe()) id: string,
-    @Req() request: Request & { user?: { id: string } },
+    @Req() request: AuthRequest,
   ) {
-    return this.summaries.get(id, request.user?.id ?? 'development-user');
+    return this.summaries.get(id, request.user.id);
   }
 
   @Post()
@@ -114,7 +112,7 @@ export class AnalysisController {
   @ApiOperation({
     summary: '이미지 또는 텍스트 분석 요청 생성',
     description:
-      'TEXT·OCR은 모든 환경에서 Bearer JWT 및 활성 DB 세션이 필요합니다. IMAGE는 기존 개발용 인증 정책을 따릅니다. IMAGE는 기존 multipart/form-data이며 부분 실패 202, 전체 실패/타임아웃 503입니다. TEXT 직접 입력은 application/json, 화면·업로드 이미지의 전체 또는 선택 영역 문자 검사는 multipart/form-data의 type=TEXT, sourceType=SCREEN_CROP, file입니다. Gemini가 문자만 추출하고 텍스트 AI가 피싱 위험을 판단합니다. IMAGE 모드에서는 OCR을 실행하지 않습니다. JSON TEXT는 sourceType=DIRECT 또는 생략을 지원합니다. 기본 모드는 AI 호출 없이 QUEUED/202이며 TEXT_AI_PROVIDER=http일 때 동기 AI 처리 후 202를 유지합니다. TEXT는 trim 후 5~3,000자, 미리보기 최대 200자만 보관하며 생성 후 30일 만료입니다. 원문은 저장하지 않습니다. URL은 미지원입니다.',
+      'IMAGE·TEXT·OCR은 모든 환경에서 Bearer JWT 및 활성 DB 세션이 필요합니다. IMAGE는 기존 multipart/form-data이며 부분 실패 202, 전체 실패/타임아웃 503입니다. TEXT 직접 입력은 application/json, 화면·업로드 이미지의 전체 또는 선택 영역 문자 검사는 multipart/form-data의 type=TEXT, sourceType=SCREEN_CROP, file입니다. Gemini가 문자만 추출하고 텍스트 AI가 피싱 위험을 판단합니다. IMAGE 모드에서는 OCR을 실행하지 않습니다. JSON TEXT는 sourceType=DIRECT 또는 생략을 지원합니다. 기본 모드는 AI 호출 없이 QUEUED/202이며 TEXT_AI_PROVIDER=http일 때 동기 AI 처리 후 202를 유지합니다. TEXT는 trim 후 5~3,000자, 미리보기 최대 200자만 보관하며 생성 후 30일 만료입니다. 원문은 저장하지 않습니다. URL은 미지원입니다.',
   })
   @ApiConsumes('multipart/form-data', 'application/json')
   @ApiHeader({
@@ -261,7 +259,7 @@ export class AnalysisController {
   })
   @ApiResponse({
     status: 401,
-    description: 'AUTH401: TEXT/OCR 또는 개발 환경 외 IMAGE의 토큰 누락·무효',
+    description: 'AUTH401: IMAGE·TEXT·OCR의 토큰 누락·무효 또는 세션 만료·폐기',
     schema: errorSchema('AUTH401'),
   })
   @ApiResponse({
@@ -285,16 +283,13 @@ export class AnalysisController {
   })
   @ApiResponse({ status: 500, description: 'COMMON500: DB/내부 오류' })
   create(
-    @Req() request: AuthenticatedRequest,
+    @Req() request: AuthRequest,
     @Body() body: CreateAnalysisDto,
     @UploadedFile() file: Express.Multer.File | undefined,
   ) {
     const idempotencyKey = request.get('idempotency-key');
     const contentType = request.get('content-type');
     if (body.type === 'TEXT') {
-      // RequestUserGuard validates every supplied token. TEXT cannot use its IMAGE development fallback.
-      if (!request.headers.authorization)
-        throw new ApiError(401, 'AUTH401', 'Access Token이 필요합니다.');
       request.res?.setHeader('Cache-Control', 'no-store');
       if (body.sourceType === 'SCREEN_CROP') {
         if (

@@ -1,12 +1,10 @@
+import { AuthRequest, AuthSessionGuard } from '../auth/auth-session.guard';
 import {
   Body,
-  CanActivate,
   Controller,
   Delete,
-  ExecutionContext,
   Get,
   HttpCode,
-  Injectable,
   Param,
   ParseUUIDPipe,
   Post,
@@ -17,7 +15,6 @@ import {
   UseInterceptors,
   ValidationPipe,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { BoundedPhotoUploadInterceptor } from './photo-upload.interceptor';
 import {
   ApiBearerAuth,
@@ -27,40 +24,16 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { AuthenticatedRequest } from '../../common/auth/access-token.guard';
-import { AuthSessionGuard } from '../auth/auth-session.guard';
 import { ApiErrorFilter } from '../../common/http/api-error';
 import { PhotoSelectionService } from './photo-selection.service';
 import { PhotoUploadResponseDto, SelectPhotoDto } from './photo-selection.dto';
 import { UploadedImageCleanupInterceptor } from './uploaded-image-cleanup.interceptor';
 
-@Injectable()
-export class PhotoSelectionGuard implements CanActivate {
-  constructor(
-    private readonly config: ConfigService,
-    private readonly tokens: AuthSessionGuard,
-  ) {}
-  canActivate(context: ExecutionContext) {
-    if (
-      process.env.NODE_ENV !== 'production' &&
-      this.config.get('NODE_ENV') === 'development' &&
-      !context.switchToHttp().getRequest<AuthenticatedRequest>().headers
-        .authorization
-    ) {
-      context.switchToHttp().getRequest<AuthenticatedRequest>().user = {
-        id: 'development-user',
-      };
-      return true;
-    }
-    return this.tokens.canActivate(context);
-  }
-}
-
 @ApiTags('Image selection')
 @ApiBearerAuth()
 @Controller('analysis/image-uploads')
 @UseFilters(ApiErrorFilter)
-@UseGuards(PhotoSelectionGuard)
+@UseGuards(AuthSessionGuard)
 export class PhotoSelectionController {
   constructor(private readonly service: PhotoSelectionService) {}
 
@@ -68,7 +41,7 @@ export class PhotoSelectionController {
   @ApiOperation({
     summary: '사진 후보 추출 (생성·변조 분석 전)',
     description:
-      'Gemini 비전 API로 캡처 이미지를 Google에 전송하여 사진 영역을 인식합니다. 메모리에 10분 보관하며 프로세스 재시작 시 소실됩니다. NODE_ENV=development에서만 임시 공용 사용자, 그 외 Bearer 필수. 빈 후보는 NO_CANDIDATES. 좌표는 EXIF 방향을 적용한 이미지 기준입니다.',
+      'Gemini 비전 API로 캡처 이미지를 Google에 전송하여 사진 영역을 인식합니다. 메모리에 10분 보관하며 프로세스 재시작 시 소실됩니다. 모든 환경에서 Bearer JWT 및 활성 DB 세션 필수. 빈 후보는 NO_CANDIDATES. 좌표는 EXIF 방향을 적용한 이미지 기준입니다.',
   })
   @ApiConsumes('multipart/form-data')
   @ApiBody({
@@ -90,7 +63,7 @@ export class PhotoSelectionController {
     BoundedPhotoUploadInterceptor,
   )
   extract(
-    @Req() request: AuthenticatedRequest,
+    @Req() request: AuthRequest,
     @UploadedFile() file?: Express.Multer.File,
   ) {
     return this.service.extract(request.user.id, file);
@@ -100,7 +73,7 @@ export class PhotoSelectionController {
   @ApiOperation({ summary: '사진 후보 재조회' })
   @ApiResponse({ status: 200, type: PhotoUploadResponseDto })
   read(
-    @Req() request: AuthenticatedRequest,
+    @Req() request: AuthRequest,
     @Param('uploadId', new ParseUUIDPipe()) id: string,
   ) {
     return this.service.read(request.user.id, id);
@@ -116,7 +89,7 @@ export class PhotoSelectionController {
   @ApiBody({ type: SelectPhotoDto })
   @ApiResponse({ status: 202, description: '기존 ANALYSIS202 응답' })
   select(
-    @Req() request: AuthenticatedRequest,
+    @Req() request: AuthRequest,
     @Param('uploadId', new ParseUUIDPipe()) id: string,
     @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }))
     body: SelectPhotoDto,
@@ -132,7 +105,7 @@ export class PhotoSelectionController {
   @Delete(':uploadId')
   @ApiOperation({ summary: '선택 취소 및 임시 이미지 삭제' })
   cancel(
-    @Req() request: AuthenticatedRequest,
+    @Req() request: AuthRequest,
     @Param('uploadId', new ParseUUIDPipe()) id: string,
   ) {
     return this.service.cancel(request.user.id, id);

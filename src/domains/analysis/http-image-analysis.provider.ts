@@ -1,3 +1,4 @@
+import { traceAnalysis, traceFailure } from './analysis-trace';
 import { ConfigService } from '@nestjs/config';
 import { ApiError } from '../../common/http/api-error';
 import type {
@@ -110,6 +111,7 @@ export class HttpImageAnalysisProvider implements ImageAnalysisProvider {
           'COMMON413',
           'AI 요청 본문 크기 제한을 초과했습니다.',
         );
+      traceAnalysis('IMAGE_AI_SENT');
       const response = await fetch(this.endpoint, {
         method: 'POST',
         headers: {
@@ -120,6 +122,12 @@ export class HttpImageAnalysisProvider implements ImageAnalysisProvider {
         body,
         signal: combined,
         redirect: 'error',
+      });
+      const ngrok = response.headers.get('ngrok-error-code');
+      traceAnalysis('IMAGE_AI_HEADERS', {
+        upstreamStatus: response.status,
+        ngrokErrorCode:
+          ngrok && /^(?:ERR_NGROK_)?[0-9]{1,10}$/.test(ngrok) ? ngrok : null,
       });
       // Upstream bodies may contain internal IDs, traces, or secrets; never return/log them.
       if (response.status !== 200) {
@@ -136,6 +144,7 @@ export class HttpImageAnalysisProvider implements ImageAnalysisProvider {
       }
       phase = 'INVALID_RESPONSE';
       const value: unknown = await response.json();
+      traceAnalysis('IMAGE_AI_RECEIVED');
       if (
         !value ||
         typeof value !== 'object' ||
@@ -145,6 +154,7 @@ export class HttpImageAnalysisProvider implements ImageAnalysisProvider {
         throw new Error('Invalid AI envelope');
       return value;
     } catch (error) {
+      traceFailure('IMAGE_AI_FAILED', error);
       if (error instanceof ApiError) throw error;
       throw new ImageAnalysisError(
         abort.signal.aborted || signal?.aborted ? 'TIMEOUT' : phase,

@@ -104,6 +104,8 @@ async function main() {
     throw new Error(
       'Configure and restart the local BE in http mode before executing',
     );
+  const accessToken = process.env.ACCESS_TOKEN?.trim();
+  if (!accessToken) throw new Error('A signed-in user ACCESS_TOKEN is required');
   const form = new FormData();
   form.append('type', 'IMAGE');
   form.append(
@@ -114,6 +116,7 @@ async function main() {
   const started = Date.now();
   const response = await fetch(url, {
     method: 'POST',
+    headers: { Authorization: 'Bearer ' + accessToken },
     body: form,
     redirect: 'error',
     signal: AbortSignal.timeout(timeout + 10000),

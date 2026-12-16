@@ -1,3 +1,4 @@
+import { bindAnalysis, traceAnalysis, traceFailure } from './analysis-trace';
 import { effectiveModel } from './image-recheck';
 import { publicSummary } from './image-summary-content';
 import { AnalysisSummaryRepository } from './analysis-summary.repository';
@@ -139,6 +140,8 @@ export class AnalysisService {
               idempotencyKey,
             );
       let analysis = claim.analysis;
+      bindAnalysis(analysis.id);
+      traceAnalysis(claim.claimed ? 'IMAGE_CREATED' : 'IMAGE_REPLAY');
       if (!claim.claimed) {
         if (analysis.requestHash !== hash)
           throw new ApiError(
@@ -217,11 +220,14 @@ export class AnalysisService {
             'COMMON500',
             'AI 제한 시간 설정이 올바르지 않습니다.',
           );
+        const elementId = photoSelection?.elementId ?? randomUUID();
+        const requestId = randomUUID();
+        bindAnalysis(analysis.id, requestId, elementId);
         const result = await this.imageAnalysis.analyze(file, {
           file,
           analysisId: analysis.id,
-          elementId: photoSelection?.elementId ?? randomUUID(),
-          requestId: randomUUID(),
+          elementId,
+          requestId,
           sourceType:
             photoSelection?.selectionType === 'PHOTO_REGION'
               ? 'SCREEN_CROP'
@@ -235,12 +241,17 @@ export class AnalysisService {
           ).toISOString(),
         });
         if ('format' in result) {
+          traceAnalysis('IMAGE_VALIDATED', {
+            generationReview: result.reviews?.generation?.validation,
+            manipulationReview: result.reviews?.manipulation?.validation,
+          });
           analysis = await this.repository.completeV1(
             analysis.id,
             result.models,
             result.completedAt,
             result.reviews,
           );
+          traceAnalysis('IMAGE_DB_SAVED', { state: analysis.status });
           await this.summaries?.enqueueSafely(analysis.id);
           if (result.models.status === 'FAILED') {
             modelFailureSaved = true;
@@ -255,6 +266,7 @@ export class AnalysisService {
         }
         return this.response(analysis);
       } catch (error) {
+        traceFailure('IMAGE_PROCESS_FAILED', error);
         const apiError =
           error instanceof ApiError
             ? error
@@ -263,7 +275,8 @@ export class AnalysisService {
         try {
           if (!modelFailureSaved)
             await this.repository.fail(analysis.id, body.code);
-        } catch {
+        } catch (dbError) {
+          traceFailure('IMAGE_DB_FAILURE_NOT_SAVED', dbError);
           this.logger.error('Failed to persist analysis failure state');
         }
         if (reserved) {
@@ -277,6 +290,7 @@ export class AnalysisService {
       }
     } catch (error) {
       if (error instanceof ApiError) throw error;
+      traceFailure('IMAGE_CLAIM_FAILED', error);
       throw new ApiError(
         500,
         'COMMON500',
@@ -292,9 +306,16 @@ export class AnalysisService {
     userId: string,
     id: string,
   ): Promise<AnalysisResultResponseDto> {
-    const row = await this.repository.findWithModelResults(id);
+    bindAnalysis(id);
+    const row = await this.repository
+      .findWithModelResults(id)
+      .catch((error: unknown) => {
+        traceFailure('DETAIL_DB_FAILED', error);
+        throw error;
+      });
     if (!row || row.userId !== userId || row.expiresAt <= new Date())
       throw new ApiError(404, 'COMMON404', '분석 기록을 찾을 수 없습니다.');
+    traceAnalysis('DETAIL_FOUND', { state: row.status });
     const generation = this.publicModel(
       row.modelResults.find((model) => model.kind === 'GENERATION'),
     );

@@ -80,6 +80,7 @@ describe('summary HTTP API', () => {
       });
       const response = await request(app.getHttpServer())
         .get(`/api/analysis/${id}/summary`)
+        .set('Authorization', 'Bearer ' + token(owner))
         .expect(200);
       expect(response.body).toMatchObject({
         isSuccess: true,
@@ -96,7 +97,7 @@ describe('summary HTTP API', () => {
       expect(prisma.analysis.findFirst).toHaveBeenLastCalledWith({
         where: {
           id,
-          userId: 'development-user',
+          userId: owner,
           expiresAt: { gt: expect.any(Date) },
         },
       });
@@ -122,6 +123,7 @@ describe('summary HTTP API', () => {
     });
     const response = await request(app.getHttpServer())
       .get(`/api/analysis/${id}/summary`)
+      .set('Authorization', 'Bearer ' + token(owner))
       .expect(200);
     expect(response.body.result).toMatchObject(detail);
     expect(response.body.result).not.toHaveProperty('overallDecision');
@@ -142,6 +144,7 @@ describe('summary HTTP API', () => {
     });
     const response = await request(app.getHttpServer())
       .get(`/api/analysis/${id}/summary`)
+      .set('Authorization', 'Bearer ' + token(owner))
       .expect(200);
     expect(response.body.result).toMatchObject({
       summary: 'stored',
@@ -213,6 +216,7 @@ describe('summary HTTP API', () => {
   it('rejects malformed UUID', async () => {
     const response = await request(app.getHttpServer())
       .get('/api/analysis/bad/summary')
+      .set('Authorization', 'Bearer ' + token(owner))
       .expect(400);
     expect(response.body.code).toBe('COMMON400');
   });
@@ -220,6 +224,7 @@ describe('summary HTTP API', () => {
     prisma.analysis.findFirst.mockResolvedValue(null);
     const response = await request(app.getHttpServer())
       .get(`/api/analysis/${id}/summary`)
+      .set('Authorization', 'Bearer ' + token(owner))
       .expect(404);
     expect(response.body).toMatchObject({
       isSuccess: false,

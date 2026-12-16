@@ -54,7 +54,7 @@ if (!/^pb23_test_\d+$/.test(u.pathname.slice(1)))
       'TEST GROUPS',
       JSON.stringify(
         await p.$queryRawUnsafe(
-          `SELECT split_part("idempotencyKey",'-',7) AS scenario,status,count(*)::int AS analyses FROM analysis_requests WHERE "userId"='development-user' GROUP BY 1,2 ORDER BY 1,2`,
+          `SELECT split_part("idempotencyKey",'-',7) AS scenario,status,count(*)::int AS analyses FROM analysis_requests WHERE "idempotencyKey" LIKE 'pb23-%' GROUP BY 1,2 ORDER BY 1,2`,
         ),
       ),
     );

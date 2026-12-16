@@ -5,86 +5,13 @@ import { JwtService } from '@nestjs/jwt';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
-import { ApiError } from '../src/common/http/api-error';
 import { AuthModule } from '../src/domains/auth/auth.module';
-import {
-  AuthRepository,
-  SessionUser,
-} from '../src/domains/auth/auth.repository';
+import { AuthRepository } from '../src/domains/auth/auth.repository';
 import { AuthRateLimitGuard } from '../src/domains/auth/auth-rate-limit.guard';
 import { hashRefreshToken } from '../src/domains/auth/auth-token.service';
 import { PrismaService } from '../src/prisma/prisma.service';
-import { User } from '@prisma/client';
 
-// HTTP contract tests use an in-memory repository. Real SQL tests are separate.
-class MemoryRepository {
-  users = new Map<string, User>();
-  sessions = new Map<string, SessionUser>();
-  async findUser(email: string) {
-    return this.users.get(email) ?? null;
-  }
-  async createUser(
-    user: Omit<User, 'createdAt' | 'updatedAt'> & {
-      email: string;
-      passwordHash: string;
-    },
-    session: { id: string; tokenHash: string; expiresAt: Date },
-  ) {
-    if (this.users.has(user.email))
-      throw new ApiError(409, 'AUTH409', '이미 사용 중인 이메일입니다.');
-    const row = { ...user, createdAt: new Date(), updatedAt: new Date() };
-    this.users.set(row.email, row);
-    await this.createSession(
-      row.id,
-      session.id,
-      session.tokenHash,
-      session.expiresAt,
-    );
-    return row;
-  }
-  async createSession(
-    userId: string,
-    id: string,
-    tokenHash: string,
-    expiresAt: Date,
-  ) {
-    const user = [...this.users.values()].find((row) => row.id === userId)!;
-    const row: SessionUser = {
-      id,
-      userId,
-      tokenHash,
-      expiresAt,
-      revokedAt: null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-      user,
-    };
-    this.sessions.set(id, row);
-    return row;
-  }
-  async findSessionByHash(hash: string) {
-    return (
-      [...this.sessions.values()].find((row) => row.tokenHash === hash) ?? null
-    );
-  }
-  async findSession(id: string) {
-    return this.sessions.get(id) ?? null;
-  }
-  async rotateSession(id: string, hash: string, tokenHash: string, now: Date) {
-    const row = this.sessions.get(id);
-    if (!row || row.tokenHash !== hash || row.revokedAt || row.expiresAt <= now)
-      return false;
-    row.tokenHash = tokenHash;
-    return true;
-  }
-  async revokeSession(id: string, userId: string) {
-    const row = this.sessions.get(id);
-    if (!row || row.userId !== userId || row.expiresAt <= new Date())
-      return false;
-    row.revokedAt ??= new Date();
-    return true;
-  }
-}
+import { MemoryRepository } from './fixtures/memory-auth';
 const secret = 'local-auth-test-secret-at-least-32-bytes';
 const account = {
   email: 'tester@example.com',

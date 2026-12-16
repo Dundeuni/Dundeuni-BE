@@ -1,3 +1,7 @@
+import { PhotoSelectionService } from '../src/domains/analysis/photo-selection.service';
+import { BoundedPhotoUploadInterceptor } from '../src/domains/analysis/photo-upload.interceptor';
+import { AnalysisUsageService } from '../src/domains/analysis/analysis-usage.service';
+import { signupTextTester, textTestSecret } from './fixtures/text-risk';
 import { randomUUID } from 'node:crypto';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -20,10 +24,12 @@ const dbDescribe =
     ? describe
     : describe.skip;
 dbDescribe('STRIDE and recheck PostgreSQL round trip', () => {
+  let tester: Awaited<ReturnType<typeof signupTextTester>>;
   let app: INestApplication, db: PrismaClient, png: Buffer;
   const box = { left: 10, top: 10, width: 64, height: 64 };
   const settings = {
     NODE_ENV: 'development',
+    JWT_ACCESS_SECRET: textTestSecret,
     ANALYSIS_MAX_FILE_BYTES: '10485760',
     ANALYSIS_RETENTION_SECONDS: '86400',
     AI_REQUEST_TIMEOUT_MS: '30000',
@@ -43,6 +49,7 @@ dbDescribe('STRIDE and recheck PostgreSQL round trip', () => {
   const post = (key = randomUUID(), file = png) =>
     http()
       .post('/api/analysis')
+      .set('Authorization', tester.authorization)
       .set('Idempotency-Key', key)
       .field('type', 'IMAGE')
       .attach('file', file, 'screen.png');
@@ -50,6 +57,7 @@ dbDescribe('STRIDE and recheck PostgreSQL round trip', () => {
     (
       await http()
         .get('/api/' + path)
+        .set('Authorization', tester.authorization)
         .expect(200)
     ).body.result;
   const rows = (analysisId: string) =>
@@ -84,6 +92,7 @@ dbDescribe('STRIDE and recheck PostgreSQL round trip', () => {
     );
     await app.init();
     await app.listen(0, '127.0.0.1');
+    tester = await signupTextTester(app);
   });
   beforeEach(() => {
     analyze.mockClear();
@@ -93,6 +102,137 @@ dbDescribe('STRIDE and recheck PostgreSQL round trip', () => {
   afterAll(async () => {
     await app?.close();
     await db?.$disconnect();
+  });
+  it.each(['development', 'production'])(
+    'rejects anonymous analysis before side effects in %s',
+    async (mode) => {
+      const previous = process.env.NODE_ENV;
+      const photo = jest.spyOn(app.get(PhotoSelectionService), 'extract');
+      const upload = jest.spyOn(
+        app.get(BoundedPhotoUploadInterceptor),
+        'intercept',
+      );
+      const reserve = jest.spyOn(
+        app.get(AnalysisUsageService),
+        'reserveAiUsage',
+      );
+      const before = await db.analysis.count();
+      const id = randomUUID();
+      const path = '/api/analysis/image-uploads';
+      try {
+        settings.NODE_ENV = process.env.NODE_ENV = mode;
+        const routes = [
+          http()
+            .post('/api/analysis')
+            .field('type', 'IMAGE')
+            .attach('file', png, 'input.png'),
+          http()
+            .post('/api/analysis')
+            .field('type', 'TEXT')
+            .field('sourceType', 'SCREEN_CROP')
+            .attach('file', png, 'input.png'),
+          http()
+            .post('/api/analysis')
+            .send({ type: 'TEXT', text: 'hello world' }),
+          http().get('/api/analysis/' + id),
+          http().get('/api/analysis/' + id + '/summary'),
+          http().post(path).attach('file', png, 'input.png'),
+          http().get(path + '/' + id),
+          http()
+            .post(path + '/' + id + '/analyses')
+            .send({ elementId: randomUUID() }),
+          http().delete(path + '/' + id),
+          ...['/api/history', '/api/analysis/history'].flatMap((p) => [
+            http().get(p),
+            http().get(p + '/' + id),
+            http().delete(p + '/' + id),
+            http().delete(p),
+          ]),
+        ];
+        for (const route of routes) {
+          const response = await route
+            .set('X-User-Id', tester.userId)
+            .expect(401);
+          expect(response.body).toMatchObject({
+            code: 'AUTH401',
+            result: null,
+          });
+        }
+        expect(analyze).not.toHaveBeenCalled();
+        expect(photo).not.toHaveBeenCalled();
+        expect(upload).not.toHaveBeenCalled();
+        expect(reserve).not.toHaveBeenCalled();
+        expect(await db.analysis.count()).toBe(before);
+        expect(
+          await db.analysis.count({ where: { userId: 'development-user' } }),
+        ).toBe(0);
+      } finally {
+        if (previous === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = previous;
+        settings.NODE_ENV = 'development';
+        photo.mockRestore();
+        upload.mockRestore();
+        reserve.mockRestore();
+      }
+    },
+  );
+  it('isolates uploads, summaries and idempotency keys between registered owners', async () => {
+    const other = await signupTextTester(app);
+    const path = '/api/analysis/image-uploads';
+    const upload = (
+      await http()
+        .post(path)
+        .set('Authorization', tester.authorization)
+        .attach('file', png, 'screen.png')
+        .expect(201)
+    ).body.result;
+    const item = path + '/' + upload.uploadId;
+    for (const action of [
+      http().get(item),
+      http()
+        .post(item + '/analyses')
+        .send({ elementId: upload.original.elementId }),
+      http().delete(item),
+    ]) {
+      await action.set('Authorization', other.authorization).expect(404);
+    }
+    expect(analyze).not.toHaveBeenCalled();
+    await http()
+      .delete(item)
+      .set('Authorization', tester.authorization)
+      .expect(200);
+    const key = randomUUID();
+    const a = (await post(key).expect(202)).body.result.analysisId;
+    const b = (
+      await http()
+        .post('/api/analysis')
+        .set('Authorization', other.authorization)
+        .set('Idempotency-Key', key)
+        .field('type', 'IMAGE')
+        .attach('file', png, 'screen.png')
+        .expect(202)
+    ).body.result.analysisId;
+    expect(a).not.toEqual(b);
+    expect((await post(key).expect(202)).body.result.analysisId).toBe(a);
+    expect(analyze).toHaveBeenCalledTimes(2);
+    for (const [id, user, foreign] of [
+      [a, tester, other],
+      [b, other, tester],
+    ] as const) {
+      expect(
+        (await db.analysis.findUniqueOrThrow({ where: { id } })).userId,
+      ).toBe(user.userId);
+      for (const suffix of ['', '/summary']) {
+        await http()
+          .get('/api/analysis/' + id + suffix)
+          .set('Authorization', foreign.authorization)
+          .expect(404);
+        await http()
+          .get('/api/analysis/' + id + suffix)
+          .set('Authorization', user.authorization)
+          .expect(200);
+      }
+    }
   });
   it('persists primary evidence separately and replays the same effective result', async () => {
     const key = randomUUID();
@@ -158,6 +298,7 @@ dbDescribe('STRIDE and recheck PostgreSQL round trip', () => {
     for (const path of ['analysis', 'history'])
       await http()
         .get('/api/' + path + '/' + id)
+        .set('Authorization', tester.authorization)
         .expect(404);
   });
   it.each([true, false])(
@@ -166,12 +307,17 @@ dbDescribe('STRIDE and recheck PostgreSQL round trip', () => {
       settings.AI_REQUEST_TIMEOUT_MS = '3500';
       const path = '/api/analysis/image-uploads';
       const upload = (
-        await http().post(path).attach('file', png, 'screen.png').expect(201)
+        await http()
+          .post(path)
+          .set('Authorization', tester.authorization)
+          .attach('file', png, 'screen.png')
+          .expect(201)
       ).body.result;
       const { elementId } = crop ? upload.elements[0] : upload.original;
       const result = (
         await http()
           .post(path + '/' + upload.uploadId + '/analyses')
+          .set('Authorization', tester.authorization)
           .send({ elementId })
           .expect(202)
       ).body.result;

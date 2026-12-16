@@ -1,3 +1,4 @@
+import { bindAnalysis, traceAnalysis, traceFailure } from './analysis-trace';
 import { GeminiOcrClient } from './gemini-ocr.client';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -92,6 +93,7 @@ export class TextAiWorkflowService {
               },
             );
       analysis = claim.analysis;
+      bindAnalysis(analysis.id);
       if (!claim.claimed) {
         if (analysis.requestHash !== hash || analysis.type !== 'TEXT')
           throw new ApiError(
@@ -186,6 +188,7 @@ export class TextAiWorkflowService {
           'AI 제한 시간 설정이 올바르지 않습니다.',
         );
       const elementId = randomUUID();
+      bindAnalysis(analysis.id, undefined, elementId);
       const deadline = Date.now() + timeout;
       const analyze = async () => {
         const text =
@@ -194,6 +197,7 @@ export class TextAiWorkflowService {
             : await this.ocr.extract(input.file, abort.signal);
         if (abort.signal.aborted || Date.now() >= deadline)
           throw new TextAnalysisError('TIMEOUT');
+        if (!('text' in input)) traceAnalysis('GEMINI_OCR_COMPLETED');
         classifying = true;
         this.logger.log({ event: 'TEXT_AI_CALL_STARTED', ...logContext });
         const value = await this.provider.analyze(
@@ -214,11 +218,14 @@ export class TextAiWorkflowService {
       if (abort.signal.aborted || Date.now() >= deadline)
         throw new TextAnalysisError('TIMEOUT');
       responseReceived = true;
+      traceAnalysis('TEXT_AI_RECEIVED', { upstreamStatus: 200 });
       const result = validateTextRiskResponse(value, {
         analysisId: analysis.id,
         elementId,
         sourceType: 'TEXT',
       });
+      bindAnalysis(analysis.id, result.requestId, elementId);
+      traceAnalysis('TEXT_VALIDATED');
       // The classifier only sees text. Preserve the actual public input origin.
       if (sourceType === 'SCREEN_CROP') {
         result.sourceType = sourceType;
@@ -238,6 +245,7 @@ export class TextAiWorkflowService {
         analysis.id,
         storedTextRiskResult(result),
       );
+      traceAnalysis('TEXT_DB_SAVED', { state: saved.status });
       this.logger.log({
         event: 'TEXT_AI_CALL_SUCCEEDED',
         ...logContext,
@@ -247,6 +255,7 @@ export class TextAiWorkflowService {
       });
       return this.response(saved, extractedPhoneNumbers);
     } catch (error) {
+      traceFailure('TEXT_PROCESS_FAILED', error);
       if (error instanceof TextAnalysisError && classifying) {
         this.logger.warn({
           event: 'TEXT_AI_CALL_FAILED',

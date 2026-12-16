@@ -6,7 +6,7 @@ AI 생성·변조 가능성과 사기 위험은 하나의 점수로 합치지 �
 
 ## POST /api/analysis — IMAGE
 
-분석 요청은 AuthSessionGuard로 로그인한 사용자와 DB 세션을 검증한다. 명시적인 development 환경에서 인증 헤더가 없는 분석 요청에만 기존 개발용 사용자를 유지한다. 가족 API에는 이 예외가 없다.
+분석 요청은 AuthSessionGuard로 로그인한 사용자와 DB 세션을 검증한다. 개발 환경에서도 인증 헤더가 없으면 이미지 처리 전에 401 AUTH401을 반환한다.
 `Authorization: Bearer <accessToken>`이 필수이며 사용자 ID는 검증한 토큰에서 가져온다.
 토큰 발급 방법은 [Auth/User API](auth-user.md)를 참고한다.
 
@@ -496,7 +496,7 @@ ALL 개발 예산은 최소 241000ms이고 통신 여유까지 합의해야 한�
 2. 사용자가 승인한 환경 설정에서 AI_PROVIDER=http, AI_SERVER_BASE_URL, AI_SERVICE_TOKEN,
    AI_REQUEST_TIMEOUT_MS를 준비한다. 이 문서/스크립트에 토큰을 기록하지 않는다.
 3. 같은 환경으로 로컬 BE를 시작/재시작한다. DB 저장을 확인할 수 있는 로컬 개발 DB를 사용한다.
-4. 아래 명령은 로컬 BE의 POST /api/analysis에 전송하며 **BE가 외부 AI를 호출할 수 있다**.
+4. 로그인으로 받은 사용자 토큰을 실행 셸의 `ACCESS_TOKEN`으로만 제공한다. 아래 명령은 로컬 BE의 POST /api/analysis에 전송하며 **BE가 외부 AI를 호출할 수 있다**.
 
 ```bash
 node scripts/analysis-local-smoke.cjs --execute
@@ -554,11 +554,11 @@ Railway 주소·권한을 받기 전에는 로컬 검증을 Railway 검증으로
 
 ### GET `/api/analysis/{analysisId}/summary`
 
-Body 없음. analysisId는 UUID. 현재 개발용 인증 생략 정책을 유지하며 `development-user` 기록만 조회한다. 인증 미들웨어/Guard가 적용되면 서버가 설정한 `request.user.id`로 조회한다. 인증 복원은 별도 작업이다.
+Body 없음. analysisId는 UUID. 활성 세션에서 확인한 `request.user.id`로 조회한다.
 ## PB-23 보완 (2026-10-19, 이전 멱등성 제거 설명을 대체)
 
 선택적 `Idempotency-Key` 헤더를 지원한다. 1~128자의 공백 없는 ASCII 문자열이며
-현재 임시 사용자 `development-user` 범위로 적용된다. 실제 인증은 구현하지 않았다.
+인증된 사용자별로 적용한다.
 요청 내용은 기존 requestHash(IMAGE + MIME + 이미지 바이트 SHA-256)로 비교한다.
 파일명은 요청 내용에 포함하지 않는다. 키 없이 요청하면 매번 새 분석이다.
 
@@ -613,7 +613,7 @@ DB suite까지 포함한 `npm test -- --runInBand`를 실행한다. 일반 npm t
 ## Issue #13 — POST /api/analysis — TEXT
 
 `Content-Type: application/json`으로 다음을 전송한다. IMAGE multipart 요청과 응답은 유지한다.
-임시 사용자 development-user는 그대로 사용하며 실제 인증은 이번 범위가 아니다.
+모든 환경에서 활성 세션을 검증한다.
 
 ```json
 { "type": "TEXT", "text": "  이 메시지가 의심스러워요.  " }
@@ -725,8 +725,7 @@ DB 선점 SQL은 `CURRENT_TIMESTAMP AT TIME ZONE 'UTC'`로 TIMESTAMP(3) 예약/l
 
 ### GET `/api/analysis/{analysisId}`
 
-analysisId는 path UUID다. 기존 개발용 인증 상태를 유지하며 요청 사용자 또는 임시 사용자
-`development-user`의 보관 기한 내 결과만 조회한다.
+analysisId는 path UUID다. 활성 세션 소유자의 보관 기한 내 결과만 조회한다.
 200 ANALYSIS200, 잘못된 UUID는 400 COMMON400, 없는/다른 사용자/만료된 기록은 404 COMMON404,
 DB 오류는 500 COMMON500으로 기존 공통 envelope를 사용한다.
 

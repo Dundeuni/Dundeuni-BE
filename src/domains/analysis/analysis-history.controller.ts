@@ -1,3 +1,4 @@
+import { AuthRequest, AuthSessionGuard } from '../auth/auth-session.guard';
 import {
   Controller,
   Delete,
@@ -17,8 +18,6 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { AuthenticatedRequest } from '../../common/auth/access-token.guard';
-import { AuthSessionGuard } from '../auth/auth-session.guard';
 import { ApiErrorFilter } from '../../common/http/api-error';
 import { AnalysisHistoryService } from './analysis-history.service';
 import {
@@ -65,10 +64,7 @@ export class AnalysisHistoryController {
     description: 'COMMON400: 페이지 번호·크기·범위 오류',
     type: AnalysisHistoryErrorResponseDto,
   })
-  list(
-    @Req() request: AuthenticatedRequest,
-    @Query() query: AnalysisHistoryQueryDto,
-  ) {
+  list(@Req() request: AuthRequest, @Query() query: AnalysisHistoryQueryDto) {
     return this.service.list(request.user.id, query);
   }
 
@@ -91,7 +87,7 @@ export class AnalysisHistoryController {
     type: AnalysisHistoryErrorResponseDto,
   })
   detail(
-    @Req() request: AuthenticatedRequest,
+    @Req() request: AuthRequest,
     @Param('analysisId', new ParseUUIDPipe()) id: string,
   ) {
     return this.service.findOne(request.user.id, id);
@@ -116,7 +112,7 @@ export class AnalysisHistoryController {
     type: AnalysisHistoryErrorResponseDto,
   })
   deleteOne(
-    @Req() request: AuthenticatedRequest,
+    @Req() request: AuthRequest,
     @Param('analysisId', new ParseUUIDPipe()) id: string,
   ) {
     return this.service.deleteOne(request.user.id, id);
@@ -129,7 +125,7 @@ export class AnalysisHistoryController {
       '현재 사용자의 기록만 만료 여부와 관계없이 영구 삭제합니다. 빈 기록도 성공합니다.',
   })
   @ApiResponse({ status: 200, type: AnalysisHistoryDeleteResponseDto })
-  deleteAll(@Req() request: AuthenticatedRequest) {
+  deleteAll(@Req() request: AuthRequest) {
     return this.service.deleteAll(request.user.id);
   }
 }

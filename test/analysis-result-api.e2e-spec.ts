@@ -1,5 +1,5 @@
+import { memoryAuthProviders, memoryLogin } from './fixtures/memory-auth';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
-import { AuthSessionGuard } from '../src/domains/auth/auth-session.guard';
 import { Test } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
@@ -13,6 +13,7 @@ import { ImageAnalysisService } from '../src/domains/analysis/image-analysis.ser
 import { AnalysisUsageService } from '../src/domains/analysis/analysis-usage.service';
 import { UploadedImageCleanupInterceptor } from '../src/domains/analysis/uploaded-image-cleanup.interceptor';
 
+let tester: Awaited<ReturnType<typeof memoryLogin>>;
 const id = randomUUID();
 const model = (kind: 'GENERATION' | 'MANIPULATION') => ({
   id: randomUUID(),
@@ -36,7 +37,7 @@ const model = (kind: 'GENERATION' | 'MANIPULATION') => ({
 });
 const row = () => ({
   id,
-  userId: 'development-user',
+  userId: tester.userId,
   requestHash: 'private',
   type: 'IMAGE',
   status: 'COMPLETED',
@@ -62,7 +63,7 @@ describe('analysis result GET API', () => {
     const module = await Test.createTestingModule({
       controllers: [AnalysisController],
       providers: [
-        { provide: AuthSessionGuard, useValue: { canActivate: () => false } },
+        ...memoryAuthProviders,
         AnalysisService,
         UploadedImageCleanupInterceptor,
         { provide: AnalysisRepository, useValue: repository },
@@ -71,7 +72,10 @@ describe('analysis result GET API', () => {
         { provide: AnalysisUsageService, useValue: {} },
         {
           provide: ConfigService,
-          useValue: new ConfigService({ NODE_ENV: 'development' }),
+          useValue: new ConfigService({
+            JWT_ACCESS_SECRET: randomUUID(),
+            NODE_ENV: 'development',
+          }),
         },
       ],
     }).compile();
@@ -81,6 +85,7 @@ describe('analysis result GET API', () => {
       new ValidationPipe({ transform: true, whitelist: true }),
     );
     await app.init();
+    tester = await memoryLogin(app);
   });
   beforeEach(() => {
     jest.clearAllMocks();
@@ -94,6 +99,7 @@ describe('analysis result GET API', () => {
     repository.findWithModelResults.mockResolvedValue(stored);
     const response = await request(app.getHttpServer())
       .get(`/api/analysis/${id}`)
+      .set('Authorization', tester.authorization)
       .expect(200);
     expect(repository.findWithModelResults).toHaveBeenCalledWith(id);
     expect(response.body).toMatchObject({
@@ -167,6 +173,7 @@ describe('analysis result GET API', () => {
       });
       const response = await request(app.getHttpServer())
         .get(`/api/analysis/${id}`)
+        .set('Authorization', tester.authorization)
         .expect(200);
       expect(response.body.result).toMatchObject({
         summaryStatus: null,
@@ -183,6 +190,7 @@ describe('analysis result GET API', () => {
   it('rejects invalid UUID before DB access', async () => {
     const response = await request(app.getHttpServer())
       .get('/api/analysis/invalid')
+      .set('Authorization', tester.authorization)
       .expect(400);
     expect(response.body).toMatchObject({
       isSuccess: false,
@@ -206,6 +214,7 @@ describe('analysis result GET API', () => {
       );
       const response = await request(app.getHttpServer())
         .get(`/api/analysis/${id}`)
+        .set('Authorization', tester.authorization)
         .expect(404);
       expect(response.body).toMatchObject({
         isSuccess: false,
@@ -220,6 +229,7 @@ describe('analysis result GET API', () => {
     );
     const response = await request(app.getHttpServer())
       .get(`/api/analysis/${id}`)
+      .set('Authorization', tester.authorization)
       .expect(500);
     expect(response.body).toMatchObject({
       isSuccess: false,
@@ -240,6 +250,7 @@ describe('analysis result GET API', () => {
       });
       const response = await request(app.getHttpServer())
         .get(`/api/analysis/${id}`)
+        .set('Authorization', tester.authorization)
         .expect(200);
       expect(response.body.result).toMatchObject({
         status,
@@ -313,6 +324,7 @@ describe('analysis result GET API', () => {
       repository.findWithModelResults.mockResolvedValue(stored);
       const response = await request(app.getHttpServer())
         .get(`/api/analysis/${id}`)
+        .set('Authorization', tester.authorization)
         .expect(200);
       expect(response.body.result).toMatchObject({
         aiRiskLevel: null,
@@ -342,6 +354,7 @@ describe('analysis result GET API', () => {
         });
         const again = await request(app.getHttpServer())
           .get(`/api/analysis/${id}`)
+          .set('Authorization', tester.authorization)
           .expect(200);
         const completed = summaryStatus === 'COMPLETED';
         expect(again.body).toStrictEqual({
@@ -372,6 +385,7 @@ describe('analysis result GET API', () => {
     repository.findWithModelResults.mockResolvedValue(stored);
     const response = await request(app.getHttpServer())
       .get(`/api/analysis/${id}`)
+      .set('Authorization', tester.authorization)
       .expect(200);
     for (const model of [
       response.body.result.models.generation,

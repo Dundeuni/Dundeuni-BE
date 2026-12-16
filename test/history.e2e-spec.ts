@@ -1,4 +1,4 @@
-import { AuthSessionGuard } from '../src/domains/auth/auth-session.guard';
+import { memoryAuthProviders, memoryLogin } from './fixtures/memory-auth';
 import { Test } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -8,6 +8,7 @@ import { HistoryController } from '../src/domains/analysis/history.controller';
 import { PrismaService } from '../src/prisma/prisma.service';
 
 describe('integrated history', () => {
+  let tester: Awaited<ReturnType<typeof memoryLogin>>;
   let app: INestApplication;
   const findMany = jest.fn(),
     findFirst = jest.fn();
@@ -15,10 +16,13 @@ describe('integrated history', () => {
     const module = await Test.createTestingModule({
       controllers: [HistoryController],
       providers: [
-        { provide: AuthSessionGuard, useValue: { canActivate: () => false } },
+        ...memoryAuthProviders,
         {
           provide: ConfigService,
-          useValue: new ConfigService({ NODE_ENV: 'development' }),
+          useValue: new ConfigService({
+            JWT_ACCESS_SECRET: randomUUID(),
+            NODE_ENV: 'development',
+          }),
         },
         {
           provide: PrismaService,
@@ -29,6 +33,7 @@ describe('integrated history', () => {
     app = module.createNestApplication();
     app.setGlobalPrefix('api');
     await app.init();
+    tester = await memoryLogin(app);
   });
   afterAll(async () => {
     await app.close();
@@ -44,11 +49,12 @@ describe('integrated history', () => {
     findMany.mockResolvedValue(items);
     const response = await request(app.getHttpServer())
       .get('/api/history?limit=3')
+      .set('Authorization', tester.authorization)
       .expect(200);
     expect(response.body.result.items).toEqual(items);
     expect(findMany.mock.calls[0][0]).toMatchObject({
       where: {
-        userId: 'development-user',
+        userId: tester.userId,
         expiresAt: { gt: expect.any(Date) },
       },
       take: 3,
@@ -60,6 +66,7 @@ describe('integrated history', () => {
     async (limit) => {
       await request(app.getHttpServer())
         .get(`/api/history?limit=${limit}`)
+        .set('Authorization', tester.authorization)
         .expect(400);
       expect(findMany).not.toHaveBeenCalled();
     },
@@ -67,10 +74,13 @@ describe('integrated history', () => {
   it('does not expose missing, expired or other-user records', async () => {
     findFirst.mockResolvedValue(null);
     const id = randomUUID();
-    await request(app.getHttpServer()).get(`/api/history/${id}`).expect(404);
+    await request(app.getHttpServer())
+      .get(`/api/history/${id}`)
+      .set('Authorization', tester.authorization)
+      .expect(404);
     expect(findFirst.mock.calls[0][0].where).toEqual({
       id,
-      userId: 'development-user',
+      userId: tester.userId,
       expiresAt: { gt: expect.any(Date) },
     });
     expect(
@@ -93,7 +103,10 @@ describe('integrated history', () => {
     findMany.mockResolvedValue([item]);
     findFirst.mockResolvedValue(item);
     for (const path of ['/api/history', '/api/history/' + id]) {
-      const r = await request(app.getHttpServer()).get(path).expect(200);
+      const r = await request(app.getHttpServer())
+        .get(path)
+        .set('Authorization', tester.authorization)
+        .expect(200);
       expect(r.text).toContain('010********');
       expect(r.text).not.toMatch(/010[ -]?1234[ -]?5678/);
     }

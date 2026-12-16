@@ -1,6 +1,6 @@
+import { memoryAuthProviders, memoryLogin } from './fixtures/memory-auth';
 import { BoundedPhotoUploadInterceptor } from '../src/domains/analysis/photo-upload.interceptor';
 import { ConfigService } from '@nestjs/config';
-import { ExecutionContext } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
@@ -8,12 +8,8 @@ import sharp = require('sharp');
 import { randomUUID } from 'node:crypto';
 import { PhotoRegionDetector } from '../src/domains/analysis/photo-region.detector';
 import { PhotoSelectionService } from '../src/domains/analysis/photo-selection.service';
-import {
-  PhotoSelectionController,
-  PhotoSelectionGuard,
-} from '../src/domains/analysis/photo-selection.controller';
+import { PhotoSelectionController } from '../src/domains/analysis/photo-selection.controller';
 import { AnalysisService } from '../src/domains/analysis/analysis.service';
-import { AuthSessionGuard } from '../src/domains/auth/auth-session.guard';
 import { UploadedImageCleanupInterceptor } from '../src/domains/analysis/uploaded-image-cleanup.interceptor';
 
 const png = () =>
@@ -214,6 +210,7 @@ describe('photo selection workflow', () => {
 });
 
 describe('photo selection HTTP API', () => {
+  let tester: Awaited<ReturnType<typeof memoryLogin>>;
   let app: INestApplication;
   const analysis = {
     create: jest.fn(async () => ({
@@ -227,16 +224,8 @@ describe('photo selection HTTP API', () => {
       controllers: [PhotoSelectionController],
       providers: [
         PhotoSelectionService,
-        PhotoSelectionGuard,
         BoundedPhotoUploadInterceptor,
-        {
-          provide: AuthSessionGuard,
-          useValue: {
-            canActivate: () => {
-              throw Error('Unexpected token');
-            },
-          },
-        },
+        ...memoryAuthProviders,
         UploadedImageCleanupInterceptor,
         {
           provide: PhotoRegionDetector,
@@ -246,6 +235,7 @@ describe('photo selection HTTP API', () => {
         {
           provide: ConfigService,
           useValue: new ConfigService({
+            JWT_ACCESS_SECRET: randomUUID(),
             NODE_ENV: 'development',
             ANALYSIS_MAX_FILE_BYTES: 1024,
           }),
@@ -255,6 +245,7 @@ describe('photo selection HTTP API', () => {
     app = m.createNestApplication();
     app.setGlobalPrefix('api');
     await app.init();
+    tester = await memoryLogin(app);
   });
   afterAll(() => app.close());
   it.each([1023, 1024, 1025])(
@@ -265,6 +256,7 @@ describe('photo selection HTTP API', () => {
       const calls = analysis.create.mock.calls.length;
       const response = await request(app.getHttpServer())
         .post('/api/analysis/image-uploads')
+        .set('Authorization', tester.authorization)
         .attach('file', body, 'screen.png')
         .expect(size > 1024 ? 413 : 201);
       expect(analysis.create.mock.calls.length).toBe(calls);
@@ -279,41 +271,38 @@ describe('photo selection HTTP API', () => {
           .delete(
             `/api/analysis/image-uploads/${response.body.result.uploadId}`,
           )
+          .set('Authorization', tester.authorization)
           .expect(200);
     },
   );
   it('uploads then selects by ID and rejects client-supplied coordinates', async () => {
     const upload = await request(app.getHttpServer())
       .post('/api/analysis/image-uploads')
+      .set('Authorization', tester.authorization)
       .attach('file', await png(), 'screen.png')
       .expect(201);
     const u = upload.body.result;
     await request(app.getHttpServer())
       .post(`/api/analysis/image-uploads/${u.uploadId}/analyses`)
+      .set('Authorization', tester.authorization)
       .send({ elementId: u.elements[0].elementId, bbox })
       .expect(400);
     await request(app.getHttpServer())
       .post(`/api/analysis/image-uploads/${u.uploadId}/analyses`)
+      .set('Authorization', tester.authorization)
       .send({ elementId: u.elements[0].elementId })
       .expect(202);
     await request(app.getHttpServer())
       .get(`/api/analysis/image-uploads/${u.uploadId}`)
+      .set('Authorization', tester.authorization)
       .expect(404);
   });
-  it('requires authentication outside development', () => {
-    const tokens = {
-      canActivate: jest.fn(() => {
-        throw new Error('auth required');
-      }),
-    };
-    const guard = new PhotoSelectionGuard(
-      new ConfigService({ NODE_ENV: 'production' }),
-      tokens as any,
-    );
-    expect(() => guard.canActivate({} as ExecutionContext)).toThrow(
-      'auth required',
-    );
-    expect(tokens.canActivate).toHaveBeenCalled();
+  it('requires authentication even for development uploads', async () => {
+    const response = await request(app.getHttpServer())
+      .post('/api/analysis/image-uploads')
+      .attach('file', await png(), 'screen.png')
+      .expect(401);
+    expect(response.body.code).toBe('AUTH401');
   });
 });
 

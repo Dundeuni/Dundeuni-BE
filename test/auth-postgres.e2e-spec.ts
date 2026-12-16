@@ -320,6 +320,37 @@ dbDescribe('Local auth with real PostgreSQL (isolated database)', () => {
       .expect(401);
     await refresh(session.refreshToken).expect(401);
   }
+  it('rejects a valid access token after its database session expires before any image write', async () => {
+    const session = await login();
+    const where = { tokenHash: hashRefreshToken(session.refreshToken) };
+    await get('history', session.accessToken).expect(200);
+    await db.authSession.update({
+      where,
+      data: { expiresAt: new Date(Date.now() - 1000) },
+    });
+    const before = await db.analysis.count();
+    const api = request(app.getHttpServer());
+    const id = randomUUID();
+    for (const action of [
+      () =>
+        api
+          .post('/api/analysis')
+          .field('type', 'IMAGE')
+          .attach('file', Buffer.from('invalid image'), 'input.png'),
+      () => api.post('/api/analysis/image-uploads'),
+      () => api.get('/api/analysis/image-uploads/' + id),
+      () => api.get('/api/analysis/' + id),
+      () => api.get('/api/analysis/' + id + '/summary'),
+      () => api.get('/api/analysis/history'),
+    ]) {
+      const response = await action()
+        .set('Authorization', 'Bearer ' + session.accessToken)
+        .expect(401);
+      expect(response.body.code).toBe('AUTH401');
+    }
+    await blocked(session);
+    expect(await db.analysis.count()).toBe(before);
+  });
   it('acknowledges a lost logout response without restoring access or changing revocation time', async () => {
     const current = await login(),
       other = await login();

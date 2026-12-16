@@ -1,3 +1,4 @@
+import { AuthRequest, AuthSessionGuard } from '../auth/auth-session.guard';
 import {
   Body,
   Controller,
@@ -13,8 +14,6 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { AuthenticatedRequest } from '../../common/auth/access-token.guard';
-import { AuthSessionGuard } from '../auth/auth-session.guard';
 import { ApiErrorFilter } from '../../common/http/api-error';
 import {
   PhoneAnalysisRequestDto,
@@ -66,10 +65,7 @@ export class PhoneAnalysisController {
     description:
       'APICK_CONFIGURATION_ERROR: APICK_AUTH_KEY 미설정 / INTERNAL_SERVER_ERROR: DB 또는 내부 오류',
   })
-  create(
-    @Req() request: AuthenticatedRequest,
-    @Body() body: PhoneAnalysisRequestDto,
-  ) {
+  create(@Req() request: AuthRequest, @Body() body: PhoneAnalysisRequestDto) {
     return this.service.create(request.user.id, body?.phoneNumber);
   }
 }
