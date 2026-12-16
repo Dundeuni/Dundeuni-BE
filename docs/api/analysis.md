@@ -1026,5 +1026,11 @@ PENDING이면 요약 영역만 로딩 상태로 표시합니다. FAILED나 null�
 - CuRe-probe-pe-core-l14-336- 계열은 원점수 0.5 이상, STRIDE-weighted-a3f991f22cf6-fb320ab4dc50-v1은 0.9994966983795166 이상을 의심으로 판정한다. 표시용 반올림 점수는 판정에 쓰지 않는다.
 - 재검사 시 AI가 CuRe → C21, STRIDE → TruFor → F203 순으로 실행한다. BE는 실제 전송 바이트의 SHA-256과 요청·분석·요소 ID, 출처를 대조한다. 다른 요청의 응답은 ANALYSIS503으로 거절한다. 각 축의 단계 순서, 버전, 점수와 임계값의 관계, 정책 해시 및 최종 판정을 검증한다.
 - 유효한 경고를 보존한다. 1차 실패는 FAILED와 null을 유지한다. 경고 없이 후속 검사가 누락되거나 검증에 실패하거나 중단되면 SUCCEEDED와 INCONCLUSIVE를 반환한다. 전체 마감 초과는 기존 ANALYSIS503으로 처리한다.
-- 두 분석 POST는 기존 생성 응답 형식을 유지한다. 생성 판정이 바뀌면 aiGenerationScore는 null이다. 분석 상세의 models, overallResult, guides와 기록 상세의 modelResults, Gemini 요약 입력이 동일한 최종 판정을 사용한다. 기록 상세에도 aiGenerationScore를 제공한다. 바뀐 축의 displayScore는 null이며 기존 설명은 제외한다. aiRiskLevel은 별도의 사기 위험도다.
-- 1차 모델 정보와 판정은 보존한다. recheck JSONB에는 검증 및 적용 상태, 출처 유형, 최종 판정, 경고 모델, 단계별 모델·버전·상태·소요 시간만 기록한다. 내부 근거는 공개 응답에 포함하지 않는다.
+- 두 분석 POST는 기존 생성 응답 형식을 유지한다. aiGenerationScore는 생성 축의 최종 displayScore를 사용한다. 분석 상세의 models, overallResult, guides와 기록 상세의 modelResults, Gemini 요약 입력이 동일한 최종 판정을 사용한다. 기록 상세에도 aiGenerationScore를 제공한다. 판정이 바뀐 축은 1차 설명을 제외한다. aiRiskLevel은 별도의 사기 위험도다.
+- 1차 모델 정보와 판정은 보존한다. recheck JSONB에는 검증 및 적용 상태, 출처 유형, 최종 판정, 경고 모델, 단계별 모델·버전·상태·소요 시간 및 검증된 최종 표시 정수(finalDisplayScore)만 기록한다. 내부 근거는 공개 응답에 포함하지 않는다.
+
+### 재검사 점수 표시
+
+- 생성 축은 C21, 변조 축은 TruFor 경고 시 TruFor, TruFor 통과 후에는 F203의 점수를 사용한다. 유효한 CLEAR와 WARNING 모두 최종 판정 단계의 점수를 기존 방식으로 100배 후 반올림한다. 0점도 표시한다. 표시값은 확률이 아니며 FE에서 판정을 다시 계산하지 않는다.
+- 1차 경고로 재검사를 생략하거나 재검사가 비활성화된 경우 기존 점수를 유지한다. 재검사 중단, SCORE_ONLY, 응답 누락, 정책 검증 실패로 판단 불가가 된 경우 점수는 null이다. 중간 단계 점수를 대신 사용하지 않는다.
+- 기존 기록은 다시 분석하지 않는다. 최종 점수를 저장하지 않았던 기록은 판정이 같으면 종전 1차 점수를 유지하고 판정이 바뀌었으면 null을 유지한다. 모델명과 버전은 기존과 동일하게 1차 모델을 가리킨다.

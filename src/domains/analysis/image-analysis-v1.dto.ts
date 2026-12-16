@@ -68,7 +68,7 @@ export class ImageModelPublicResultDto {
     minimum: 0,
     maximum: 100,
     nullable: true,
-    description: '1차 표시 점수. 재검사로 판정이 달라지면 null',
+    description: '최종 판정 단계의 0~100 표시 점수. 검증된 재검사 점수를 우선하며 확률이 아닙니다. 판단 불가 또는 점수 부재 시 null입니다.',
   })
   displayScore!: number | null;
   @ApiProperty({

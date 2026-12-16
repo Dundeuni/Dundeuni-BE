@@ -5,6 +5,7 @@ import type {
 } from './image-analysis-v1.dto';
 import {
   ModelKind,
+  pilotDisplayScore,
   PROBE_PREFIX,
   STRIDE_VERSION,
 } from './image-analysis-policy';
@@ -48,6 +49,8 @@ export type Recheck = {
   validation: 'VALID' | 'MISSING' | 'INVALID' | 'NOT_APPLICABLE';
   applied: boolean;
   finalDecision: AiModelDecision | null;
+  // Only the rounded value for the decisive stage. Absent on older rows.
+  finalDisplayScore?: number;
   warningModel: string | null;
   stages: Stage[];
 };
@@ -145,6 +148,7 @@ export function validateRechecks(
     const stages: Stage[] = [];
     let active = first.decision === spec.clear;
     let warningModel = base.warningModel;
+    let decisiveScore: number | undefined;
     for (const [index, model] of spec.stages.entries()) {
       const stage: unknown = axis.stages[index];
       if (
@@ -168,6 +172,9 @@ export function validateRechecks(
           value >= threshold !== (status === 'WARNING')
         )
           break;
+        // A later CLEAR/WARNING supersedes an earlier CLEAR. SKIPPED
+        // after a warning never replaces the warning model's score.
+        decisiveScore = value;
         if (status === 'WARNING') warningModel = model;
         else active = true;
       } else {
@@ -194,8 +201,13 @@ export function validateRechecks(
       axis.warningModel !== warningModel
     )
       continue;
+    const finalDisplayScore =
+      decisiveScore === undefined
+        ? null
+        : pilotDisplayScore(decisiveScore, finalDecision);
     reviews[kind] = {
       ...base,
+      ...(finalDisplayScore !== null && { finalDisplayScore }),
       validation: 'VALID',
       applied: first.decision === spec.clear,
       finalDecision,
@@ -217,6 +229,7 @@ export function effectiveModel<
   const spec = axes[kind];
   if (primary.decision === spec.warning) return primary;
   let decision: AiModelDecision = 'INCONCLUSIVE';
+  let displayScore: number | null = null;
   if (
     record(review) &&
     review.version === 'recheck-v1' &&
@@ -226,13 +239,23 @@ export function effectiveModel<
     primary.decision === spec.clear &&
     (review.finalDecision === spec.clear ||
       review.finalDecision === spec.warning)
-  )
+  ) {
     decision = review.finalDecision === spec.clear ? spec.clear : spec.warning;
-  if (decision === primary.decision) return primary;
+    const saved = review.finalDisplayScore;
+    if (
+      typeof saved === 'number' &&
+      Number.isInteger(saved) &&
+      saved >= 0 &&
+      saved <= 100
+    )
+      displayScore = saved;
+  }
+  if (decision === primary.decision)
+    return displayScore === null ? primary : { ...primary, displayScore };
   return {
     ...primary,
     decision,
-    displayScore: null,
+    displayScore,
     reasons: [],
     limitations: [],
   };

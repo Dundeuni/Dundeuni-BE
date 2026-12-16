@@ -67,7 +67,7 @@ export class AnalysisController {
   @ApiOperation({
     summary: '이미지 분석 결과 상세 조회',
     description:
-      '저장된 분석 및 모델별 결과를 조회합니다. 완료된 이미지의 대표 판정은 위험·주의·안전입니다. 재검사로 판정이 바뀐 축은 표시 점수를 null로 반환합니다. 저장된 구조화 요약도 함께 반환합니다. PENDING이면 동일 API를 재조회합니다.',
+      '저장된 분석 및 모델별 결과를 조회합니다. 완료된 이미지의 대표 판정은 위험·주의·안전입니다. 검증된 재검사 결과가 있으면 최종 판정 단계의 표시 점수를 반환합니다. 판단 불가 시 점수는 null입니다. 저장된 구조화 요약도 함께 반환합니다. PENDING이면 동일 API를 재조회합니다.',
   })
   @ApiResponse({ status: 200, type: AnalysisResultResponseDto })
   @ApiResponse({ status: 401, description: 'AUTH401: JWT 인증 실패' })
@@ -147,6 +147,7 @@ export class AnalysisController {
               enum: ['QUEUED', 'ANALYZING', 'COMPLETED', 'FAILED'],
             },
             aiGenerationScore: {
+              description: '생성 축의 최종 표시 점수. 재검사가 적용되면 검증된 C21 점수를 사용합니다.',
               type: 'number',
               minimum: 0,
               maximum: 100,
