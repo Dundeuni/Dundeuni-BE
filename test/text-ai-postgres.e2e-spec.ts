@@ -1,3 +1,4 @@
+import { GeminiOcrClient } from '../src/domains/analysis/gemini-ocr.client';
 import sharp from 'sharp';
 import { randomUUID, createHmac } from 'node:crypto';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
@@ -19,6 +20,7 @@ dbDescribe(
     let app: INestApplication,
       prisma: PrismaClient,
       transport: jest.SpyInstance;
+    const ocr = jest.fn().mockResolvedValue('private original OCR');
     const image = { analyze: jest.fn() };
     const usage = { reserveAiUsage: jest.fn(), releaseAiUsage: jest.fn() };
     const config = new ConfigService({
@@ -53,6 +55,8 @@ dbDescribe(
       const module = await Test.createTestingModule({ imports: [AppModule] })
         .overrideProvider(ConfigService)
         .useValue(config)
+        .overrideProvider(GeminiOcrClient)
+        .useValue({ extract: ocr })
         .overrideProvider(PrismaService)
         .useValue(prisma)
         .overrideProvider(IMAGE_ANALYSIS_PROVIDER)
@@ -97,20 +101,14 @@ dbDescribe(
       ).toString('base64url');
       const jwt = `${header}.${payload}.${createHmac('sha256', 'postgres-ocr-test-secret').update(`${header}.${payload}`).digest('base64url')}`;
       const bytes = await sharp({
-        create: { width: 4, height: 4, channels: 3, background: 'white' },
+        create: { width: 64, height: 64, channels: 3, background: 'white' },
       })
         .png()
         .toBuffer();
       transport.mockImplementationOnce(async (_url, init) => {
-        const form = init!.body as FormData;
-        expect(form.get('sourceType')).toBe('SCREEN_CROP');
-        return Response.json(
-          textWire(
-            String(form.get('analysisId')),
-            String(form.get('elementId')),
-            'SCREEN_CROP',
-          ),
-        );
+        const input = JSON.parse(init!.body as string);
+        expect(input.text).toBe('private original OCR');
+        return Response.json(textWire(input.analysisId, input.elementId));
       });
       const response = await request(app.getHttpServer())
         .post('/api/analysis')
@@ -152,7 +150,7 @@ dbDescribe(
     });
     it('preserves failed SCREEN_CROP source in real PostgreSQL', async () => {
       const bytes = await sharp({
-        create: { width: 4, height: 4, channels: 3, background: 'white' },
+        create: { width: 64, height: 64, channels: 3, background: 'white' },
       })
         .png()
         .toBuffer();

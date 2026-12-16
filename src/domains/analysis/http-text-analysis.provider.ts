@@ -41,36 +41,6 @@ export class HttpTextAnalysisProvider implements TextAnalysisProvider {
       signal,
     );
   }
-  analyzeImage(
-    file: Express.Multer.File,
-    context: {
-      analysisId: string;
-      elementId: string;
-      sourceType: 'IMAGE' | 'SCREEN_CROP';
-    },
-    signal: AbortSignal,
-  ): Promise<unknown> {
-    if (
-      !['image/png', 'image/jpeg'].includes(file.mimetype) ||
-      !file.buffer.length ||
-      file.buffer.length > 10 * 1024 * 1024
-    )
-      throw new ApiError(
-        400,
-        'COMMON400',
-        'OCR에는 10MiB 이하 JPEG/PNG 이미지가 필요합니다.',
-      );
-    const form = new FormData();
-    form.append(
-      'file',
-      new Blob([new Uint8Array(file.buffer)], { type: file.mimetype }),
-      file.mimetype === 'image/png' ? 'capture.png' : 'capture.jpg',
-    );
-    form.append('analysisId', context.analysisId);
-    form.append('elementId', context.elementId);
-    form.append('sourceType', context.sourceType);
-    return this.send('/internal/v1/text-analyses/image', form, {}, signal);
-  }
   private async send(
     path: string,
     body: BodyInit,

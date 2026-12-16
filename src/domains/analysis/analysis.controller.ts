@@ -60,7 +60,7 @@ export class AnalysisController {
   @ApiOperation({
     summary: '이미지 또는 텍스트 분석 요청 생성',
     description:
-      'TEXT·OCR은 모든 환경에서 JWT Bearer 필수이며 JWT sub로 저장합니다. IMAGE는 기존 개발용 인증 정책을 따릅니다. IMAGE는 기존 multipart/form-data이며 부분 실패 202, 전체 실패/타임아웃 503입니다. TEXT 직접 입력은 application/json, 문자 캡처 OCR은 multipart/form-data의 type=TEXT, sourceType=SCREEN_CROP, file입니다. JSON TEXT는 sourceType=DIRECT 또는 생략을 지원합니다. 기본 모드는 AI 호출 없이 QUEUED/202이며 TEXT_AI_PROVIDER=http일 때 동기 AI 처리 후 202를 유지합니다. TEXT는 trim 후 5~3,000자, 미리보기 최대 200자만 보관하며 생성 후 30일 만료입니다. 원문은 저장하지 않습니다. URL은 미지원입니다.',
+      'TEXT·OCR은 모든 환경에서 JWT Bearer 필수이며 JWT sub로 저장합니다. IMAGE는 기존 개발용 인증 정책을 따릅니다. IMAGE는 기존 multipart/form-data이며 부분 실패 202, 전체 실패/타임아웃 503입니다. TEXT 직접 입력은 application/json, 화면·업로드 이미지의 전체 또는 선택 영역 문자 검사는 multipart/form-data의 type=TEXT, sourceType=SCREEN_CROP, file입니다. Gemini가 문자만 추출하고 텍스트 AI가 피싱 위험을 판단합니다. IMAGE 모드에서는 OCR을 실행하지 않습니다. JSON TEXT는 sourceType=DIRECT 또는 생략을 지원합니다. 기본 모드는 AI 호출 없이 QUEUED/202이며 TEXT_AI_PROVIDER=http일 때 동기 AI 처리 후 202를 유지합니다. TEXT는 trim 후 5~3,000자, 미리보기 최대 200자만 보관하며 생성 후 30일 만료입니다. 원문은 저장하지 않습니다. URL은 미지원입니다.',
   })
   @ApiConsumes('multipart/form-data', 'application/json')
   @ApiHeader({
@@ -186,7 +186,7 @@ export class AnalysisController {
     status: 400,
     schema: errorSchema('COMMON400'),
     description:
-      'COMMON400: 잘못된 type/file/text 또는 전송 형식, TEXT의 Idempotency-Key, AI 입력 오류(400/422)',
+      'COMMON400: 잘못된 type/file/text 또는 전송 형식, TEXT의 Idempotency-Key, OCR 미검출·4,000자 초과·이미지 규격 위반',
   })
   @ApiResponse({
     status: 401,
@@ -210,7 +210,7 @@ export class AnalysisController {
   @ApiResponse({
     status: 503,
     description:
-      'ANALYSIS503: Provider 미연동, AI 서비스 인증/네트워크/타임아웃/비정상 응답/전체 모델 실패',
+      'ANALYSIS503: Provider 미연동, Gemini 설정·쿼터·응답 오류, AI 서비스 인증/네트워크/타임아웃/비정상 응답/전체 모델 실패',
   })
   @ApiResponse({ status: 500, description: 'COMMON500: DB/내부 오류' })
   create(

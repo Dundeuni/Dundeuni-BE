@@ -1,3 +1,4 @@
+import { GeminiOcrClient } from './gemini-ocr.client';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Analysis } from '@prisma/client';
@@ -25,6 +26,7 @@ export class TextAiWorkflowService {
     @Inject(TEXT_ANALYSIS_PROVIDER)
     private readonly provider: TextAnalysisProvider,
     private readonly config: ConfigService,
+    private readonly ocr: GeminiOcrClient,
   ) {}
 
   create(userId: string, text: string, key?: string) {
@@ -32,7 +34,6 @@ export class TextAiWorkflowService {
   }
 
   createCapture(userId: string, file: Express.Multer.File, key?: string) {
-    if (!this.provider.analyzeImage) throw new TextAnalysisError('UPSTREAM');
     return this.execute(userId, { file }, key);
   }
 
@@ -107,6 +108,12 @@ export class TextAiWorkflowService {
         if (analysis.status === 'COMPLETED' && analysis.textResult !== null)
           return this.response(analysis, directNumbers);
         if (analysis.status === 'FAILED') {
+          if (analysis.errorCode === 'COMMON400')
+            throw new ApiError(
+              400,
+              'COMMON400',
+              '문자 영역을 다시 선택하고 새 키를 사용해 주세요.',
+            );
           const code =
             analysis.errorCode === 'ANALYSIS503' ? 'ANALYSIS503' : 'COMMON500';
           throw new ApiError(
@@ -148,17 +155,21 @@ export class TextAiWorkflowService {
         );
       const elementId = randomUUID();
       const deadline = Date.now() + timeout;
-      const value = await Promise.race([
-        'text' in input
-          ? this.provider.analyze(
-              { analysisId: analysis.id, elementId, userId, text: input.text },
-              abort.signal,
-            )
-          : this.provider.analyzeImage!(
-              input.file,
-              { analysisId: analysis.id, elementId, sourceType: 'SCREEN_CROP' },
-              abort.signal,
-            ),
+      const analyze = async () => {
+        const text =
+          'text' in input
+            ? input.text
+            : await this.ocr.extract(input.file, abort.signal);
+        if (abort.signal.aborted || Date.now() >= deadline)
+          throw new TextAnalysisError('TIMEOUT');
+        const value = await this.provider.analyze(
+          { analysisId: analysis.id, elementId, userId, text },
+          abort.signal,
+        );
+        return { value, text };
+      };
+      const { value, text } = await Promise.race([
+        analyze(),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
             abort.abort();
@@ -171,12 +182,16 @@ export class TextAiWorkflowService {
       const result = validateTextRiskResponse(value, {
         analysisId: analysis.id,
         elementId,
-        sourceType,
+        sourceType: 'TEXT',
       });
-      // The contract validator above verified text. Only OCR uses this transient field.
+      // The classifier only sees text. Preserve the actual public input origin.
+      if (sourceType === 'SCREEN_CROP') {
+        result.sourceType = sourceType;
+        result.quality.ocrUsed = true;
+      }
       const extractedPhoneNumbers =
         sourceType === 'SCREEN_CROP' && !result.quality.poorOcrConfidence
-          ? extractPhoneNumbers((value as { text: string }).text, 'OCR')
+          ? extractPhoneNumbers(text, 'OCR')
           : directNumbers;
       const saved = await this.repository.completeText(
         analysis.id,

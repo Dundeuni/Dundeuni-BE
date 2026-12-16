@@ -1,4 +1,4 @@
-# Issue #15 — 분석 POST와 TEXT/OCR 공개 계약
+# Issue #43 — 분석 POST와 TEXT/OCR 공개 계약
 
 #10 IMAGE HTTP 연동과 #13 TEXT 입력 기능을 유지하면서 기존 `POST /api/analysis`를 확장한다. 상세 GET 및 응답 정규화는 #17 범위이며 #15에는 포함하지 않는다.
 
@@ -6,13 +6,13 @@
 | --- | --- | --- | --- |
 | type=IMAGE, file (sourceType 금지) | multipart/form-data | ImageAnalysisService / HttpImageAnalysisProvider | /internal/v1/image-analyses, models=ALL |
 | type=TEXT, sourceType=DIRECT 또는 생략, text | application/json | TextAiWorkflowService / HttpTextAnalysisProvider.analyze | /internal/v1/text-analyses |
-| type=TEXT, sourceType=SCREEN_CROP, file | multipart/form-data | TextAiWorkflowService / HttpTextAnalysisProvider.analyzeImage | /internal/v1/text-analyses/image |
+| type=TEXT, sourceType=SCREEN_CROP, file | multipart/form-data | GeminiOcrClient → HttpTextAnalysisProvider.analyze | /internal/v1/text-analyses |
 
 sourceType 생략은 #13과 기존 #15 JSON 요청의 하위 호환을 위해 DIRECT로 해석한다. 파일 유무로 캡처를 추정하지 않는다. TEXT+file에는 SCREEN_CROP이 필수이며 공개 DIRECT는 AI 내부 TEXT에 대응한다. `AnalysisType`은 IMAGE/TEXT/URL이며 SCREEN_CROP을 추가하지 않는다. `sourceType`은 공개 DTO의 DIRECT/SCREEN_CROP이다.
 
-SCREEN_CROP에 text만 전달하거나 file을 누락하면 400. DIRECT에 file, IMAGE에 sourceType/text, 지원하지 않는 sourceType, 중복 type/sourceType과 text/file 동시 입력도 400. 기존 TEXT의 trim 및 Unicode 5~3,000자 제한을 유지한다. Multer는 type/sourceType 2개 필드와 1개 파일을 수용한다. IMAGE와 OCR은 기존 확장자·MIME·시그니처·디코딩·업로드 제한을 공유하며 OCR은 AI의 10MiB 제한도 DB 삽입 전에 검사한다.
+SCREEN_CROP에 text만 전달하거나 file을 누락하면 400. DIRECT에 file, IMAGE에 sourceType/text, 지원하지 않는 sourceType, 중복 type/sourceType과 text/file 동시 입력도 400. 기존 TEXT의 trim 및 Unicode 5~3,000자 제한을 유지한다. Multer는 type/sourceType 2개 필드와 1개 파일을 수용한다. IMAGE와 OCR은 기존 확장자·MIME·시그니처·디코딩·업로드 제한을 공유하며 OCR은 10MiB 제한도 DB 삽입 전에 검사한다.
 
-TEXT AI는 TEXT_AI_PROVIDER=http일 때 활성화되며 AI_SERVICE_BASE_URL을 사용한다. IMAGE는 AI_PROVIDER=http과 AI_SERVER_BASE_URL을 사용한다. 토큰·환경파일을 Git에 포함하지 않는다. JSON의 AI 요청은 text/analysisId/elementId, OCR의 AI 요청은 file/analysisId/elementId/sourceType=SCREEN_CROP이다. OCR 서버가 피싱 결과를 함께 반환하므로 BE에서 문자열 API를 중복 호출하지 않는다.
+TEXT AI는 TEXT_AI_PROVIDER=http일 때 활성화되며 AI_SERVICE_BASE_URL을 사용한다. IMAGE는 AI_PROVIDER=http과 AI_SERVER_BASE_URL을 사용한다. 토큰·환경파일을 Git에 포함하지 않는다. 직접 입력과 OCR 모두 AI에 text/analysisId/elementId만 JSON으로 보낸다. 응답의 두 ID와 sourceType=TEXT를 검증한 뒤 OCR 요청에 한해 SCREEN_CROP과 quality.ocrUsed=true를 기록한다.
 
 TEXT와 캡처는 Analysis.type=TEXT로 저장하고 완료 응답 메타데이터를 textResult에 저장한다. 원본 TEXT·OCR echo·evidence/limitations·이미지는 새로 저장하지 않는다. 직접 입력은 기존 200자 preview 정책을 유지하고 캡처 preview는 빈 문자열이다. 30일 만료 및 원본 버퍼 정리를 유지한다. 캡처 생성 시 textResult={sourceType:SCREEN_CROP} 메타데이터만 먼저 저장하여 QUEUED/ANALYZING/FAILED 상태도 입력 출처를 보존한다. 완료 시 검증된 결과로 교체하며 schema/migration 변경은 없다. 이 메타데이터는 AI 분석 결과를 의미하지 않는다.
 
@@ -20,8 +20,41 @@ TEXT 직접 입력과 OCR은 모든 환경에서 JWT Bearer가 필요하며 JWT�
 
 Swagger는 미디어 타입별 스키마를 분리하고 멱등성 키를 선택 헤더 하나로 제공한다. multipart에서 IMAGE는 sourceType 필드 자체를 생략하고, TEXT는 SCREEN_CROP을 선택한다. 문자열은 DIRECT 또는 생략. 멱등성·AI 인증·timeout/abort·오류 변환·AI 컨텍스트 검증·기존 IMAGE 모델별 저장을 유지한다.
 
-테스트는 POST 요청 검증, AI HTTP 전송, 결과 저장을 검사하며 #15 테스트는 GET 구현을 요구하지 않는다. 실제 OCR 엔진 및 피싱 모델의 연속 실행은 AI 서버 구현의 책임이고 Mock 응답 검증으로 실추론 성공을 주장하지 않는다.
+테스트는 POST 요청 검증, AI HTTP 전송, 결과 저장을 검사하며 #15 테스트는 GET 구현을 요구하지 않는다. 실제 모델 검증은 AI_E2E_LIVE=1과 격리 AI_E2E_DB_URL, 허용할 HTTPS 호스트 AI_E2E_ALLOWED_HOST, AI 및 Gemini 설정을 제공한 뒤 test/text-ai-live.e2e-spec.ts를 실행한다.
 
+
+## #43 공개 요청과 처리 순서
+
+```bash
+curl -X POST "$BASE_URL/api/analysis" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Idempotency-Key: synthetic-43" \
+  -F type=TEXT -F sourceType=SCREEN_CROP -F file=@example.png
+```
+
+```text
+화면 캡처·갤러리 → 기존 사진 후보 감지 + 기기 ML Kit 텍스트 후보 → 사용자 선택
+  사진 → 기존 원본 또는 선택 영역 → 이미지 모델 → 이미지 결과
+  텍스트 → 전체 또는 선택 영역 → BE Gemini OCR → 문자열 → AI JSON → TEXT 결과
+직접 입력 → AI JSON → TEXT 결과
+```
+
+이미지와 텍스트는 선택한 검사만 실행한다. 갤러리도 같은 OCR 계약을 사용하며 IMAGE 결과에 자동 합치지 않는다. 앱은 최초 202의 번호 후보를 유지하고 기존 상세 GET을 사용한다. 상세 GET과 사진 선택은 별도 선행 브랜치의 기능이다. DB 변경은 없다.
+
+| 조건 | 응답 |
+| --- | --- |
+| 읽을 수 없는 이미지, 단일 프레임·가로/세로 32~8192px·1600만 픽셀 조건 위반 | 400 COMMON400 |
+| OCR 결과가 공백뿐이거나 Unicode 4,000자 초과 | 400 COMMON400, AI 호출 없음 |
+| 용량 초과 / 형식 불일치 | 413 COMMON413 / 415 COMMON415 |
+| 키·모델 미설정, Gemini 장애·쿼터·시간 초과·비정상 결과, AI 장애·검증 실패 | 503 ANALYSIS503 |
+
+실패는 안전 판정으로 표시하지 않는다. Gemini의 JSON은 문자열 text 하나만 허용한다. 호출 재시도와 OCR 대체 경로는 없다. GEMINI_TIMEOUT_MS(기본 15000)는 OCR 구간, AI_REQUEST_TIMEOUT_MS(기본 30000)는 두 호출 전체의 상한이다. 사진 감지·요약과 동일한 GEMINI_API_KEY, GEMINI_MODEL을 사용한다.
+
+### 배포와 개인정보
+
+1. BE에서 Gemini 설정과 AI JSON 연결을 확인한다. 모든 인스턴스를 교체한 후 AI 이미지 OCR 경로를 제거한 버전을 배포한다. 예전 BE로 복구하려면 AI 호환 버전을 먼저 복구해야 한다.
+2. AI는 text-ai/requirements-dev.txt 또는 requirements.txt로 새 환경을 구성한다. 이전 OCR 전용 환경, 모델 다운로드와 AI_OCR_TIMEOUT_SECONDS는 필요 없다. 별도 이미지 모델 환경은 유지한다.
+3. 텍스트 검사 시 선택된 이미지가 Google에 전송된다. 업로드 전 사용자 안내와 동의, 처리 계약, 지역 및 보관 설정을 확인한다. [Gemini 약관](https://ai.google.dev/gemini-api/terms)에 따라 무료 서비스에 개인정보·기밀·민감정보를 보내지 않는다. 유료 서비스도 악용 방지를 위한 제한적 기록이 가능하다. 실제 개인정보가 포함될 수 있는 배포는 적합한 유료 프로젝트와 처리 정책 확인 후 진행한다. 요청 본문과 응답, 원본, 키를 로그에 남기지 않는다.
 
 ## #33 전화번호 선택 분석
 
@@ -35,7 +68,7 @@ Swagger는 미디어 타입별 스키마를 분리하고 멱등성 키를 선택
 ```
 
 - 직접 TEXT는 전체 검증 입력에서 추출합니다. 동일 본문과 Idempotency-Key로 완료 결과를 재사용할 때도 같은 입력에서 재추출합니다. AI 비활성 QUEUED 응답에도 번호가 포함될 수 있습니다. AI 비활성 모드의 키 처리 정책은 기존과 같습니다.
-- OCR은 검증된 AI 응답의 `text`에서만 추출하고 `source`는 `OCR`입니다. 빈 텍스트, 낮은 OCR 신뢰도 또는 완료 OCR 요청의 멱등성 재응답은 `[]`입니다. 누락 문자를 보정하거나 재응답을 위해 OCR을 호출하지 않습니다.
+- OCR은 Gemini가 추출한 일시적인 문자열에서만 추출하고 `source`는 `OCR`입니다. 낮은 OCR 신뢰도 또는 완료 OCR 요청의 멱등성 재응답은 `[]`입니다. 누락 문자를 보정하거나 재응답을 위해 OCR을 호출하지 않습니다.
 - #19 정책이 허용하는 국내 이동전화·지역전화·070을 지원합니다. 공백, 하이픈, 붙여쓰기, 괄호 지역번호, `+82`를 처리합니다. 대표번호와 `050` 등 #19 정책 밖의 번호는 제외합니다. 정규화 번호를 기준으로 첫 발견 순서대로 중복을 제거해 최대 10개를 반환합니다. 미검출과 무효 번호만 있는 경우 모두 `[]`입니다.
 - 날짜·식별 번호의 일부와 계좌번호·주문번호 등으로 표시된 후보는 제외합니다. 전화번호와 형태가 같고 문맥이 없는 숫자의 용도는 확정할 수 없습니다.
 - 추출 목록과 OCR 원문은 저장하지 않습니다. 기존 TEXT `textPreview`에는 입력의 앞 200자에 전화번호가 있으면 그대로 포함될 수 있습니다. 이 미리보기 정책은 별도 협의 대상입니다.

@@ -1,3 +1,4 @@
+import { GeminiOcrClient } from './gemini-ocr.client';
 import { UploadedImageCleanupInterceptor } from './uploaded-image-cleanup.interceptor';
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -42,6 +43,7 @@ import {
     RequestUserGuard,
     AnalysisService,
     TextAiWorkflowService,
+    GeminiOcrClient,
     {
       provide: TEXT_ANALYSIS_PROVIDER,
       inject: [ConfigService],

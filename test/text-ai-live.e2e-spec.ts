@@ -11,7 +11,6 @@ import request from 'supertest';
 import sharp from 'sharp';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
-import { AnalysisRepository } from '../src/domains/analysis/analysis.repository';
 import { IMAGE_ANALYSIS_PROVIDER } from '../src/domains/analysis/image-analysis.service';
 import { HttpTextAnalysisProvider } from '../src/domains/analysis/http-text-analysis.provider';
 import {
@@ -30,13 +29,21 @@ liveDescribe(
       const token =
         process.env.TEXT_AI_SERVICE_TOKEN ?? process.env.AI_SERVICE_TOKEN;
       const db = process.env.AI_E2E_DB_URL;
-      if (!base || !token || !db)
+      if (
+        !base ||
+        !token ||
+        !db ||
+        !process.env.GEMINI_API_KEY ||
+        !process.env.GEMINI_MODEL
+      )
         throw Error('Explicit live AI credentials and isolated DB required');
       const target = new URL(base),
         database = new URL(db);
       if (
         target.protocol !== 'https:' ||
-        target.hostname !== 'kissable-rust-strung.ngrok-free.dev' ||
+        target.hostname !==
+          (process.env.AI_E2E_ALLOWED_HOST ||
+            'kissable-rust-strung.ngrok-free.dev') ||
         target.username ||
         target.password ||
         target.search ||
@@ -49,6 +56,9 @@ liveDescribe(
       )
         throw Error('Live test database guard');
       const config = new ConfigService({
+        GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+        GEMINI_MODEL: process.env.GEMINI_MODEL,
+        GEMINI_TIMEOUT_MS: process.env.GEMINI_TIMEOUT_MS,
         NODE_ENV: 'development',
         JWT_ACCESS_SECRET: textTestSecret,
         TEXT_AI_PROVIDER: 'http',
@@ -60,9 +70,6 @@ liveDescribe(
       });
       const provider = new HttpTextAnalysisProvider(config);
       const prisma = new PrismaClient({ datasourceUrl: db });
-      const repository = new AnalysisRepository(
-        prisma as unknown as PrismaService,
-      );
       let app: INestApplication | undefined;
       const records: Record<string, unknown>[] = [];
       const samples = [
@@ -191,64 +198,32 @@ liveDescribe(
             result: row.textResult,
           });
         }
-        // No public OCR route exists. Exercise the actual provider and repository directly without changing IMAGE semantics.
         const svg =
           '<svg width="1100" height="330" xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="100%" fill="white"/><g fill="black" font-family="Apple SD Gothic Neo, sans-serif" font-size="38"><text x="30" y="70">[테스트 문자] 가상은행 안내</text><text x="30" y="140">계좌가 정지되었습니다. 지금 본인 인증을 해 주세요.</text><text x="30" y="210">https://example.invalid/verify</text></g></svg>';
         const buffer = await sharp(Buffer.from(svg)).png().toBuffer();
-        const createdAt = new Date();
-        const elementId = randomUUID();
-        const analysisId = randomUUID();
-        await prisma.analysis.create({
-          data: {
-            id: analysisId,
-            userId: 'synthetic-ocr-test',
-            type: 'TEXT',
-            status: 'ANALYZING',
-            requestHash: createHash('sha256')
-              .update('TEXT_OCR\0')
-              .update(buffer)
-              .digest('hex'),
-            createdAt,
-            updatedAt: createdAt,
-            expiresAt: new Date(createdAt.getTime() + TEXT_RETENTION_MS),
-          },
-        });
         try {
-          const context = {
-            analysisId,
-            elementId,
-            sourceType: 'SCREEN_CROP' as const,
-          };
-          const raw = await provider.analyzeImage(
-            { buffer, mimetype: 'image/png' } as Express.Multer.File,
-            context,
-            AbortSignal.timeout(45000),
-          );
-          const result = validateTextRiskResponse(raw, context);
-          const row = await repository.completeText(
-            analysisId,
-            storedTextRiskResult(result),
-          );
+          const response = await request(app.getHttpServer())
+            .post('/api/analysis')
+            .set('Authorization', textTestAuthorization())
+            .field('type', 'TEXT')
+            .field('sourceType', 'SCREEN_CROP')
+            .attach('file', buffer, 'synthetic.png');
+          if (response.status !== 202)
+            throw Error('Live capture failed: ' + response.status);
+          const row = await prisma.analysis.findUniqueOrThrow({
+            where: { id: response.body.result.analysisId },
+          });
           expect(row.status).toBe('COMPLETED');
-          expect(row.textPreview).toBeNull();
+          expect(row.textPreview).toBe('');
+          expect(row.textResult).toMatchObject({
+            sourceType: 'SCREEN_CROP',
+            quality: { ocrUsed: true },
+          });
           records.push({
-            stage: 'ocr-provider-db',
-            httpStatus: 200,
-            analysisId,
+            stage: 'gemini-text-db',
             status: row.status,
-            result: row.textResult,
+            analysisId: row.id,
           });
-        } catch (error) {
-          await repository
-            .fail(analysisId, 'ANALYSIS503')
-            .catch(() => undefined);
-          records.push({
-            stage: 'ocr-provider-db',
-            outcome: 'FAIL',
-            upstreamStatus: (error as { upstreamStatus?: number })
-              .upstreamStatus,
-          });
-          throw Error('Live OCR request failed');
         } finally {
           buffer.fill(0);
         }

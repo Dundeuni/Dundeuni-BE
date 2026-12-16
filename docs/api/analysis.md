@@ -702,3 +702,7 @@ TEXT·OCR은 개발 환경에서도 JWT Bearer가 필수이며 JWT sub로 저장
 ## Issue #33 — TEXT·OCR 전화번호 추출
 
 `POST /api/analysis`의 TEXT·OCR 202 응답에 `result.extractedPhoneNumbers`가 추가됩니다. 최초 응답의 번호를 화면에 보관하고 사용자가 선택할 때 기존 전화번호 분석 API에 전달합니다. 지원 번호, JWT, 미검출, 멱등성 및 연동 예시는 [POST TEXT/OCR 계약](../API-POST-TEXT-OCR.md#33-전화번호-선택-분석)을 참고합니다.
+
+## Issue #43 — 이미지에서 선택한 텍스트 검사
+
+화면 또는 갤러리 이미지 전체·선택 영역을 기존 TEXT/SCREEN_CROP multipart로 받습니다. BE는 Gemini OCR 후 AI JSON API를 한 번 호출합니다. AI 응답의 TEXT 출처를 검증한 뒤 외부 응답과 저장 기록에 SCREEN_CROP 및 quality.ocrUsed=true를 적용합니다. 이미지 검사 모드는 변경하지 않습니다. [요청 예시와 배포 정책](../API-POST-TEXT-OCR.md)

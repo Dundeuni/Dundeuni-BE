@@ -232,13 +232,13 @@ export class AnalysisService {
 
   async createCapture(userId: string, file: Express.Multer.File, key?: string) {
     try {
-      await this.validateImage(file);
       if (file.buffer.length > 10 * 1024 * 1024)
         throw new ApiError(
           413,
           'COMMON413',
           'OCR 이미지는 10MiB 이하여야 합니다.',
         );
+      await this.validateImage(file, true);
       if (
         this.config.get<string>('TEXT_AI_PROVIDER') !== 'http' ||
         !this.textAi
@@ -254,7 +254,7 @@ export class AnalysisService {
     }
   }
 
-  private async validateImage(file: Express.Multer.File) {
+  private async validateImage(file: Express.Multer.File, ocr = false) {
     if (file.size === 0)
       throw new ApiError(400, 'COMMON400', '이미지 파일이 필요합니다.');
     const maxSize = this.positiveConfig('ANALYSIS_MAX_FILE_BYTES');
@@ -281,8 +281,28 @@ export class AnalysisService {
       );
     try {
       // metadata() alone accepts truncated files; decode all pixels before side effects.
-      await sharp(file.buffer, { failOn: 'warning' }).stats();
-    } catch {
+      const image = sharp(file.buffer, { failOn: 'warning' });
+      if (ocr) {
+        const { width, height, pages } = await image.metadata();
+        if (
+          !width ||
+          !height ||
+          width < 32 ||
+          height < 32 ||
+          width > 8192 ||
+          height > 8192 ||
+          width * height > 16_000_000 ||
+          (pages ?? 1) !== 1
+        )
+          throw new ApiError(
+            400,
+            'COMMON400',
+            '단일 프레임 32~8192px, 1600만 픽셀 이하 이미지를 선택해 주세요.',
+          );
+      }
+      await image.stats();
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
       throw new ApiError(
         400,
         'COMMON400',
