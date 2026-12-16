@@ -53,6 +53,8 @@ export async function historyTestApp(
     .overrideProvider(ConfigService)
     .useValue(
       new ConfigService({
+        // Legacy provider fixtures have no recheck envelope. The recheck suite covers enabled mode.
+        DUNDEUNI_RECHECK: '0',
         NODE_ENV: 'development',
         JWT_ACCESS_SECRET: historySecret,
         ANALYSIS_MAX_FILE_BYTES: '100000',

@@ -13,9 +13,9 @@ BE가 스크린샷의 사진 영역 후보를 추출하고 사용자가 선택�
 1. `npm run prisma:generate`
 2. 대상 DB를 확인한 후 `npm run prisma:migrate` 실행. migration은 `analysis_requests.photoSelection JSONB`만 추가하며 기존 기록은 null이다.
 3. GEMINI_API_KEY와 PHOTO_DETECTION_MODEL(미설정 시 GEMINI_MODEL), PHOTO_DETECTION_TIMEOUT_MS(기본 60000, 최대 120000) 설정. 요청당 1회 호출하며 SDK 자동 재시도는 하지 않는다.
-4. BE 재시작. 개발용 인증 우회는 `NODE_ENV=development`에서만 적용된다. 그 외 새 API는 기존 JWT Bearer guard를 사용한다.
+4. BE 재시작. 모든 환경에서 로그인 후 Bearer 토큰을 보낸다.
 
-이 변경은 현재 개발용 상세 조회 인증 정책 자체를 바꾸지 않는다. 실제 사용자별 운영 배포 전 기존 POST/GET/summary에도 동일 인증 정책을 통합해야 한다. development-user는 모든 개발 세션이 공유하므로 실제 개인정보로 테스트하지 않는다.
+이미지 업로드, 선택, 취소, 분석 및 상세·요약 조회에 동일한 DB 세션 검증을 적용한다.
 
 ## API
 

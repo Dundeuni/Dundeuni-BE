@@ -1,3 +1,4 @@
+import { signupTextTester, textTestSecret } from './fixtures/text-risk';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -33,6 +34,7 @@ const dbDescribe = process.env.V1_DB_TEST === '1' ? describe : describe.skip;
 dbDescribe('V1 Prisma storage in isolated local schema', () => {
   const schema = `v1_test_${randomUUID().replaceAll('-', '')}`;
   let prisma: PrismaClient;
+  let tester: Awaited<ReturnType<typeof signupTextTester>>;
   let app: INestApplication;
   let scenario: MockScenario = 'BOTH_SUCCESS';
   const usage = {
@@ -101,7 +103,10 @@ dbDescribe('V1 Prisma storage in isolated local schema', () => {
       .overrideProvider(ConfigService)
       .useValue(
         new ConfigService({
+          // Legacy provider fixtures have no recheck envelope. The recheck suite covers enabled mode.
+          DUNDEUNI_RECHECK: '0',
           NODE_ENV: 'development',
+          JWT_ACCESS_SECRET: textTestSecret,
           ANALYSIS_MAX_FILE_BYTES: '1024',
           ANALYSIS_RETENTION_SECONDS: '86400',
           AI_REQUEST_TIMEOUT_MS: '100',
@@ -121,6 +126,7 @@ dbDescribe('V1 Prisma storage in isolated local schema', () => {
     );
     await app.init();
     await app.listen(0, '127.0.0.1');
+    tester = await signupTextTester(app);
   });
   it('atomically terminates an abandoned claim and rejects late model/result writes in PostgreSQL', async () => {
     const claim = await repository.claim(
@@ -466,6 +472,7 @@ dbDescribe('V1 Prisma storage in isolated local schema', () => {
       usage.releaseAiUsage.mockClear();
       const response = await request(app.getHttpServer())
         .post('/api/analysis')
+        .set('Authorization', tester.authorization)
         .field('type', 'IMAGE')
         .attach(
           'file',
@@ -502,6 +509,7 @@ dbDescribe('V1 Prisma storage in isolated local schema', () => {
       );
       const detail = await request(app.getHttpServer())
         .get(`/api/analysis/${context.analysisId}`)
+        .set('Authorization', tester.authorization)
         .expect(200);
       expect(detail.body.result.overallResult).toEqual({
         ...overall,
@@ -568,7 +576,7 @@ dbDescribe('V1 Prisma storage in isolated local schema', () => {
   );
   it('upserts repeated model results without duplicates and retrieves the latest stored values', async () => {
     const row = await repository.create(
-      'development-user',
+      tester.userId,
       'duplicate-test',
       new Date(Date.now() + 10000),
     );
@@ -621,14 +629,14 @@ dbDescribe('V1 Prisma storage in isolated local schema', () => {
       preprocessingVersion: 'gemini-photo-regions-v1',
     };
     const saved = await repository.create(
-      'development-user',
+      tester.userId,
       'selected-photo',
       new Date(Date.now() + 60000),
       selection,
     );
     const detail = await app
       .get(AnalysisService)
-      .findOne('development-user', saved.id);
+      .findOne(tester.userId, saved.id);
     expect(detail.result.photoSelection).toEqual(selection);
     expect(await repository.findWithModelResults(saved.id)).toMatchObject({
       photoSelection: selection,
@@ -762,7 +770,7 @@ dbDescribe('V1 Prisma storage in isolated local schema', () => {
       config,
     );
     const row = await repository.create(
-      'development-user',
+      tester.userId,
       'structured-summary',
       new Date(Date.now() + 60000),
     );
@@ -787,6 +795,7 @@ dbDescribe('V1 Prisma storage in isolated local schema', () => {
     ).toBe(1);
     const pending = await request(app.getHttpServer())
       .get(`/api/analysis/${row.id}/summary`)
+      .set('Authorization', tester.authorization)
       .expect(200);
     expect(pending.body.result).toMatchObject({
       summaryStatus: 'PENDING',
@@ -871,10 +880,12 @@ dbDescribe('V1 Prisma storage in isolated local schema', () => {
     ).toMatchObject({ status: 'COMPLETED', attempts: 3 });
     const response = await request(app.getHttpServer())
       .get(`/api/analysis/${row.id}/summary`)
+      .set('Authorization', tester.authorization)
       .expect(200);
     expect(response.body.result).toMatchObject({ summary, ...detail });
     const image = await request(app.getHttpServer())
       .get(`/api/analysis/${row.id}`)
+      .set('Authorization', tester.authorization)
       .expect(200);
     expect(image.body.result).toMatchObject({
       ...response.body.result,
@@ -900,7 +911,7 @@ dbDescribe('V1 Prisma storage in isolated local schema', () => {
       config,
     );
     const row = await repository.create(
-      'development-user',
+      tester.userId,
       'invalid-summary',
       new Date(Date.now() + 60000),
     );
@@ -919,7 +930,10 @@ dbDescribe('V1 Prisma storage in isolated local schema', () => {
       data: { nextRunAt: new Date(0) },
     });
     const getImage = () =>
-      request(app.getHttpServer()).get(`/api/analysis/${row.id}`).expect(200);
+      request(app.getHttpServer())
+        .get(`/api/analysis/${row.id}`)
+        .set('Authorization', tester.authorization)
+        .expect(200);
     const before = await getImage();
     const client = new GeminiSummaryClient(config);
     const adapter = jest
@@ -928,6 +942,7 @@ dbDescribe('V1 Prisma storage in isolated local schema', () => {
     await new AnalysisSummaryWorker(jobs, client, config).processOne();
     const summary = await request(app.getHttpServer())
       .get(`/api/analysis/${row.id}/summary`)
+      .set('Authorization', tester.authorization)
       .expect(200);
     expect(summary.body.result).toMatchObject({
       summaryStatus: 'FAILED',

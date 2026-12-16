@@ -1,3 +1,4 @@
+import { analysisTrace } from './analysis-trace';
 import { AnalysisExpiryCleanupService } from './analysis-expiry-cleanup.service';
 import { AnalysisExpiryRepository } from './analysis-expiry.repository';
 import { AnalysisHistoryService } from './analysis-history.service';
@@ -12,10 +13,7 @@ import {
   HistoryController,
   HistoryDeleteController,
 } from './history.controller';
-import {
-  PhotoSelectionController,
-  PhotoSelectionGuard,
-} from './photo-selection.controller';
+import { PhotoSelectionController } from './photo-selection.controller';
 import { PhotoSelectionService } from './photo-selection.service';
 import { PhotoRegionDetector } from './photo-region.detector';
 import { AnalysisSummaryRepository } from './analysis-summary.repository';
@@ -30,7 +28,7 @@ import { ApickPhoneProvider } from './apick-phone.provider';
 import { UploadedImageCleanupInterceptor } from './uploaded-image-cleanup.interceptor';
 import { AuthModule } from '../auth/auth.module';
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
-import type { Request, Response, NextFunction } from 'express';
+
 import { ConfigService } from '@nestjs/config';
 import { TextAiWorkflowService } from './text-ai-workflow.service';
 import {
@@ -39,7 +37,6 @@ import {
 } from './http-text-analysis.provider';
 import { MulterModule } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
-import { RequestUserGuard } from '../../common/auth/request-user.guard';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AnalysisController } from './analysis.controller';
 import { AnalysisRepository } from './analysis.repository';
@@ -84,7 +81,6 @@ import {
     ImageHistorySummaryService,
     PhoneHistoryService,
     PhoneUsageService,
-    PhotoSelectionGuard,
     PhotoSelectionService,
     PhotoRegionDetector,
     PhoneAnalysisService,
@@ -93,7 +89,6 @@ import {
     ApickPhoneProvider,
     UploadedImageCleanupInterceptor,
     PrismaService,
-    RequestUserGuard,
     BoundedPhotoUploadInterceptor,
     AnalysisService,
     AnalysisSummaryRepository,
@@ -119,10 +114,7 @@ import {
 export class AnalysisModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {
     consumer
-      .apply((_req: Request, res: Response, next: NextFunction) => {
-        res.locals.analysisStartedAt = Date.now();
-        next();
-      })
+      .apply(analysisTrace)
       .forRoutes(AnalysisController, PhotoSelectionController);
   }
 }

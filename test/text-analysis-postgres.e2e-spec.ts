@@ -1,3 +1,4 @@
+import { historicalAnalysis } from './fixtures/text-migration';
 import { signupTextTester, textTestSecret } from './fixtures/text-risk';
 import { configureAnalysisSwagger } from '../src/domains/analysis/analysis.swagger';
 import { randomUUID } from 'node:crypto';
@@ -176,9 +177,12 @@ dbDescribe('#13 actual PostgreSQL verification (isolated test DB only)', () => {
     ).toBeNull();
   });
   it('tracks Prisma updates and preserves historical rows through the migration', async () => {
-    const baseline = await prisma.analysis.findUniqueOrThrow({
-      where: { id: '00000000-0000-4000-8000-000000000013' },
-    });
+    const baseline = await historicalAnalysis(
+      new URL(process.env.TEXT13_DB_URL!),
+      tester.userId,
+    );
+    expect(baseline.userId).toBe(tester.userId);
+    expect(baseline.createdAt).toEqual(new Date('2026-01-01T00:00:00Z'));
     expect(baseline.updatedAt).toEqual(baseline.createdAt);
     expect(baseline.textPreview).toBeNull();
     expect(baseline.requestHash).toBe('baseline');

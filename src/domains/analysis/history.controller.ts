@@ -1,3 +1,4 @@
+import { AuthRequest, AuthSessionGuard } from '../auth/auth-session.guard';
 import { maskPhone, redactPhoneText } from './phone-privacy.policy';
 import {
   Controller,
@@ -11,27 +12,21 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { AuthSessionGuard } from '../auth/auth-session.guard';
 import { effectiveModel } from './image-recheck';
-import { RequestUserGuard } from '../../common/auth/request-user.guard';
-import { AuthenticatedRequest } from '../../common/auth/access-token.guard';
 import { ApiError, ApiErrorFilter } from '../../common/http/api-error';
 import { PrismaService } from '../../prisma/prisma.service';
 
 @ApiTags('History')
 @ApiBearerAuth()
 @Controller('history')
-@UseGuards(RequestUserGuard)
+@UseGuards(AuthSessionGuard)
 @UseFilters(ApiErrorFilter)
 export class HistoryController {
   constructor(private readonly prisma: PrismaService) {}
 
   @Get()
   @ApiOperation({ summary: '이미지·텍스트·전화번호 분석 기록 목록 (최신순)' })
-  async list(
-    @Req() request: AuthenticatedRequest,
-    @Query('limit') limit?: string,
-  ) {
+  async list(@Req() request: AuthRequest, @Query('limit') limit?: string) {
     const take = limit === undefined ? 20 : Number(limit);
     if (!Number.isInteger(take) || take < 1 || take > 100)
       throw new ApiError(400, 'COMMON400', 'limit은 1~100 정수여야 합니다.');
@@ -76,7 +71,7 @@ export class HistoryController {
     summary: '분석 기록 상세: 텍스트 결과·전화번호 결과·이미지 모델 결과',
   })
   async detail(
-    @Req() request: AuthenticatedRequest,
+    @Req() request: AuthRequest,
     @Param('analysisId', new ParseUUIDPipe()) id: string,
   ) {
     const row = await this.prisma.analysis.findFirst({
@@ -170,7 +165,7 @@ export class HistoryDeleteController {
   @Delete(':analysisId')
   @ApiOperation({ summary: '본인 검사 기록 개별 영구 삭제' })
   async deleteOne(
-    @Req() request: AuthenticatedRequest,
+    @Req() request: AuthRequest,
     @Param('analysisId', new ParseUUIDPipe()) id: string,
   ) {
     const { count } = await this.prisma.analysis.deleteMany({
@@ -192,7 +187,7 @@ export class HistoryDeleteController {
 
   @Delete()
   @ApiOperation({ summary: '본인 검사 기록 전체 영구 삭제' })
-  async deleteAll(@Req() request: AuthenticatedRequest) {
+  async deleteAll(@Req() request: AuthRequest) {
     const { count } = await this.prisma.analysis.deleteMany({
       where: { userId: request.user.id },
     });

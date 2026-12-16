@@ -1,3 +1,8 @@
+import { Test } from '@nestjs/testing';
+import { ConfigService } from '@nestjs/config';
+import { AuthModule } from '../src/domains/auth/auth.module';
+import { PrismaService } from '../src/prisma/prisma.service';
+import { signupTextTester } from './fixtures/text-risk';
 import { fork, ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { PrismaClient } from '@prisma/client';
@@ -5,6 +10,8 @@ import { PNG } from 'pngjs';
 
 const dbDescribe = process.env.PB23_DB_URL ? describe : describe.skip;
 dbDescribe('PB-23 isolated PostgreSQL HTTP integration', () => {
+  const secret = randomUUID();
+  let tester: Awaited<ReturnType<typeof signupTextTester>>;
   let prisma: PrismaClient;
   const servers: { child: ChildProcess; port: number }[] = [];
   const prefix = `pb23-${randomUUID()}`;
@@ -48,7 +55,14 @@ dbDescribe('PB-23 isolated PostgreSQL HTTP integration', () => {
     );
     const response = await fetch(
       `http://127.0.0.1:${servers[server].port}/api/analysis`,
-      { method: 'POST', headers: { 'Idempotency-Key': key(name) }, body: form },
+      {
+        method: 'POST',
+        headers: {
+          Authorization: tester.authorization,
+          'Idempotency-Key': key(name),
+        },
+        body: form,
+      },
     );
     return { status: response.status, body: (await response.json()) as any };
   }
@@ -57,7 +71,7 @@ dbDescribe('PB-23 isolated PostgreSQL HTTP integration', () => {
       { id: string; status: string; modelCount: number }[]
     >(
       'SELECT a.id,a.status,(SELECT count(*)::int FROM analysis_model_results m WHERE m."analysisId"=a.id) AS "modelCount" FROM analysis_requests a WHERE a."userId"=$1 AND a."idempotencyKey"=$2',
-      'development-user',
+      tester.userId,
       key(name),
     );
     expect(rows).toHaveLength(expected);
@@ -72,10 +86,28 @@ dbDescribe('PB-23 isolated PostgreSQL HTTP integration', () => {
     )
       throw Error('Isolation guard');
     prisma = new PrismaClient({ datasourceUrl: url.toString() });
+    const mod = await Test.createTestingModule({ imports: [AuthModule] })
+      .overrideProvider(ConfigService)
+      .useValue(new ConfigService({ JWT_ACCESS_SECRET: secret }))
+      .overrideProvider(PrismaService)
+      .useValue(prisma)
+      .compile();
+    const auth = mod.createNestApplication();
+    auth.setGlobalPrefix('api');
+    await auth.init();
+    try {
+      tester = await signupTextTester(auth);
+    } finally {
+      await auth.close();
+    }
     for (let i = 0; i < 2; i++) {
       const child = fork('scripts/pb23/server.cjs', [], {
         stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-        env: { ...process.env, PB23_DB_URL: url.toString() },
+        env: {
+          ...process.env,
+          PB23_SESSION_SECRET: secret,
+          PB23_DB_URL: url.toString(),
+        },
       });
       const port = await new Promise<number>((resolve, reject) => {
         child.once('message', (msg: any) =>
