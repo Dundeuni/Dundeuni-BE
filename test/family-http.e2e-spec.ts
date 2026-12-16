@@ -1,8 +1,10 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { Test } from '@nestjs/testing';
-import { createHmac, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import request from 'supertest';
+import { AuthTokenService } from '../src/domains/auth/auth-token.service';
+import { JwtService } from '@nestjs/jwt';
 import { AppModule } from '../src/app.module';
 import { FamilyReauthentication } from '../src/domains/family/family-reauthentication';
 import { FamilyRepository } from '../src/domains/family/family.repository';
@@ -20,17 +22,27 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
   let family: FamilyService;
   let prisma: PrismaService;
 
-  const sign = (sub: string, exp = Math.floor(Date.now() / 1000) + 60) => {
-    const header = Buffer.from(JSON.stringify({ alg: 'HS256' })).toString(
-      'base64url',
-    );
-    const payload = Buffer.from(JSON.stringify({ sub, exp })).toString(
-      'base64url',
-    );
-    const signature = createHmac('sha256', jwtSecret)
-      .update(`${header}.${payload}`)
-      .digest('base64url');
-    return `Bearer ${header}.${payload}.${signature}`;
+  const sign = async (userId: string) => {
+    const id = randomUUID();
+    await prisma.user.upsert({
+      where: { id: userId },
+      update: {},
+      create: {
+        id: userId,
+        email: userId + '@example.com',
+        nickname: '가족',
+        passwordHash: 'unused',
+      },
+    });
+    await prisma.authSession.create({
+      data: {
+        id,
+        userId,
+        tokenHash: randomUUID().replaceAll('-', '').repeat(2),
+        expiresAt: new Date(Date.now() + 60000),
+      },
+    });
+    return 'Bearer ' + app.get(AuthTokenService).issueAccess(userId, id);
   };
   const api = () => request(app.getHttpServer());
 
@@ -65,8 +77,97 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
       await api().post(`/api/family/invitations${path}`).expect(401);
     await api()
       .get('/api/family')
-      .set('Authorization', sign(randomUUID(), 1))
+      .set(
+        'Authorization',
+        'Bearer ' +
+          new JwtService().sign(
+            {
+              sub: randomUUID(),
+              sid: randomUUID(),
+              tokenUse: 'access',
+              iss: 'dundeuni',
+              aud: 'dundeuni-app',
+              exp: 1,
+            },
+            { secret: jwtSecret },
+          ),
+      )
       .expect(401);
+  });
+
+  const expectBlocked = async (token: string) => {
+    for (const call of [
+      () => api().get('/api/family/dashboard'),
+      () => api().get('/api/family/sharing-settings'),
+      () =>
+        api()
+          .patch('/api/family/sharing-settings')
+          .send({ textSharingEnabled: false }),
+    ]) {
+      await call()
+        .set('Authorization', token)
+        .expect(401)
+        .expect(({ body }) => expect(body.code).toBe('AUTH401'));
+    }
+  };
+
+  it('blocks reads and writes immediately after HTTP logout, preserving the other session', async () => {
+    const account = {
+      email: randomUUID() + '@example.com',
+      password: 'test-password-123',
+      nickname: '가족테스트',
+    };
+    const {
+      body: { result },
+    } = await api().post('/api/auth/signup').send(account).expect(201);
+    const token = 'Bearer ' + result.accessToken;
+    await family.provisionForVerifiedPayment(result.user.id, '로그아웃 가족');
+    const second = await sign(result.user.id);
+    await api()
+      .get('/api/family/dashboard')
+      .set('Authorization', token)
+      .expect(200);
+    await api()
+      .patch('/api/family/sharing-settings')
+      .set('Authorization', token)
+      .send({ textSharingEnabled: false })
+      .expect(200);
+    await api()
+      .post('/api/auth/logout')
+      .set('Authorization', token)
+      .expect(200);
+    expect(
+      await prisma.authSession.count({
+        where: { userId: result.user.id, revokedAt: { not: null } },
+      }),
+    ).toBe(1);
+    await expectBlocked(token);
+    await api()
+      .get('/api/family/dashboard')
+      .set('Authorization', second)
+      .expect(200);
+  });
+
+  it('rejects missing, mismatched, expired and revoked database sessions with valid JWTs', async () => {
+    const userId = randomUUID();
+    const token = await sign(userId);
+    const { id } = await prisma.authSession.findFirstOrThrow({
+      where: { userId },
+    });
+    const issue = (sub: string, sid: string) =>
+      'Bearer ' + app.get(AuthTokenService).issueAccess(sub, sid);
+    await expectBlocked(issue(userId, randomUUID()));
+    await expectBlocked(issue(randomUUID(), id));
+    await prisma.authSession.update({
+      where: { id },
+      data: { expiresAt: new Date(0) },
+    });
+    await expectBlocked(token);
+    await prisma.authSession.update({
+      where: { id },
+      data: { expiresAt: new Date(Date.now() + 60000), revokedAt: new Date() },
+    });
+    await expectBlocked(token);
   });
 
   it('shows unjoined state and restricts dashboard and members to the caller’s family', async () => {
@@ -75,8 +176,8 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
       ownerId,
       '공유 가족',
     );
-    const outsider = sign(randomUUID());
-    const owner = sign(ownerId);
+    const outsider = await sign(randomUUID());
+    const owner = await sign(ownerId);
     await api()
       .get('/api/family')
       .set('Authorization', outsider)
@@ -136,9 +237,9 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
       ownerId,
       '초대 가족',
     );
-    const owner = sign(ownerId);
-    const applicant = sign(randomUUID());
-    const other = sign(randomUUID());
+    const owner = await sign(ownerId);
+    const applicant = await sign(randomUUID());
+    const other = await sign(randomUUID());
     const first = await api()
       .post('/api/family/invitations')
       .set('Authorization', owner)
@@ -216,7 +317,7 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
       where: { id: invitation.invitationId },
       data: { expiresAt: new Date(0) },
     });
-    const auth = sign(randomUUID());
+    const auth = await sign(randomUUID());
     const verify = (code: string) =>
       api()
         .post('/api/family/invitations/verify')
@@ -230,7 +331,7 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
     await verify('invalid').expect(429).expect('Retry-After', '600');
     await api()
       .post('/api/family/invitations/verify')
-      .set('Authorization', sign(randomUUID()))
+      .set('Authorization', await sign(randomUUID()))
       .set('X-Forwarded-For', '192.0.2.1')
       .send({ code: 'invalid' })
       .expect(429);
@@ -240,7 +341,7 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
     const ownerId = randomUUID();
     await family.provisionForVerifiedPayment(ownerId, '공유 설정');
     process.env.FAMILY_SHARING_CONSENT_VERSION = 'family-test-v1';
-    const auth = sign(ownerId);
+    const auth = await sign(ownerId);
     const path = '/api/family/sharing-settings';
     const update = (body: object) =>
       api().patch(path).set('Authorization', auth).send(body);
@@ -260,7 +361,7 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
         );
       await api().get(path).expect(401);
       await api().patch(path).send({ textSharingEnabled: false }).expect(401);
-      const outsider = sign(randomUUID());
+      const outsider = await sign(randomUUID());
       await api().get(path).set('Authorization', outsider).expect(403);
       await api()
         .patch(path)
@@ -310,7 +411,7 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
     const consentVersion = 'test-v1';
     await api()
       .patch(path)
-      .set('Authorization', sign(admin))
+      .set('Authorization', await sign(admin))
       .send({
         userId,
         memberId: userId,
@@ -360,7 +461,7 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
       for (const route of ['members', 'dashboard']) {
         const { body } = await api()
           .get('/api/family/' + route)
-          .set('Authorization', sign(admin))
+          .set('Authorization', await sign(admin))
           .expect(200);
         const members = route === 'members' ? body.result : body.result.members;
         expect(members[1]).toMatchObject({
@@ -371,10 +472,11 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
         });
       }
     };
+    const memberToken = await sign(userId);
     const patch = (data: object) =>
       api()
         .patch(path)
-        .set('Authorization', sign(userId))
+        .set('Authorization', memberToken)
         .send(data)
         .expect(200);
     await check(null, null);
@@ -454,8 +556,9 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
         },
       ],
     });
+    const ownerToken = await sign(ownerId);
     const list = () =>
-      api().get('/api/family/members').set('Authorization', sign(ownerId));
+      api().get('/api/family/members').set('Authorization', ownerToken);
     await list()
       .expect(200)
       .expect(({ body }) => expect(body.result[1].recentAnalysisAt).toBeNull());
@@ -495,8 +598,8 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
     );
     expect(joined).toHaveProperty('data');
 
-    const admin = sign(ownerId);
-    const member = sign(memberId);
+    const admin = await sign(ownerId);
+    const member = await sign(memberId);
     const sync = '/api/family/sync-settings';
     await api()
       .patch(sync)
@@ -568,10 +671,13 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
       answer: 'secret',
     };
     await api().get(path).expect(401);
-    await api().get(path).set('Authorization', sign(randomUUID())).expect(403);
     await api()
       .get(path)
-      .set('Authorization', sign(memberId))
+      .set('Authorization', await sign(randomUUID()))
+      .expect(403);
+    await api()
+      .get(path)
+      .set('Authorization', await sign(memberId))
       .expect(200)
       .expect(({ body }) =>
         expect(body.result).toEqual({
@@ -584,12 +690,12 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
       );
     await api()
       .patch(path)
-      .set('Authorization', sign(memberId))
+      .set('Authorization', await sign(memberId))
       .send(data)
       .expect(403);
     await api()
       .patch(path)
-      .set('Authorization', sign(ownerId))
+      .set('Authorization', await sign(ownerId))
       .send(data)
       .expect(503);
     expect(
@@ -625,7 +731,7 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
     expect(updated.answerHash).not.toBe(record.answerHash);
     await api()
       .get(path)
-      .set('Authorization', sign(memberId))
+      .set('Authorization', await sign(memberId))
       .expect(200)
       .expect(({ body }) =>
         expect(body.result).toEqual({
@@ -684,8 +790,9 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
           },
         ],
       });
+      const ownerToken = await sign(ownerId);
       const list = () =>
-        api().get('/api/family/members').set('Authorization', sign(ownerId));
+        api().get('/api/family/members').set('Authorization', ownerToken);
       await list()
         .expect(200)
         .expect(({ body }) =>

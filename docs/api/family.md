@@ -2,6 +2,8 @@
 
 Swagger는 `/api/docs`에서 제공한다. 모든 라우트는 `Authorization: Bearer <access token>`이 필요하다. 응답은 `{ isSuccess, code, message, result }` 형식을 사용한다.
 
+모든 가족 요청은 #39의 AuthSessionGuard로 서명·만료·발급자·대상과 토큰 종류를 확인하고, sid에 해당하는 DB 세션의 소유자와 유효 기간, 폐기 여부를 검사한다. 로그아웃한 기기의 토큰, 없는 세션, 다른 사용자 소유 세션은 즉시 401 AUTH401로 거부한다. 인증 후 가족 소속 및 관리자 권한은 별도로 확인한다.
+
 | 메서드 | 경로 | 성공 | result |
 | --- | --- | --- | --- |
 | GET | /api/family | 200 | 내 가족 정보. 미가입 시 null |

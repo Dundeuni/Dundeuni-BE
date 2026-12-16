@@ -22,10 +22,7 @@ import {
   getSchemaPath,
 } from '@nestjs/swagger';
 import { Response } from 'express';
-import {
-  AccessTokenGuard,
-  AuthenticatedRequest,
-} from '../../common/auth/access-token.guard';
+import { AuthSessionGuard, AuthRequest } from '../auth/auth-session.guard';
 import { ApiError, ApiErrorFilter } from '../../common/http/api-error';
 import {
   FamilyDashboardDto,
@@ -122,9 +119,13 @@ function InvitationResponses() {
 
 @ApiTags('Family')
 @ApiBearerAuth()
-@FamilyErrorResponse({ status: 401, description: '유효한 Access Token 필요' })
+@FamilyErrorResponse({
+  status: 401,
+  description:
+    '유효한 Access Token과 폐기·만료되지 않은 본인 DB 세션 필요 (AUTH401)',
+})
 @Controller('family')
-@UseGuards(AccessTokenGuard)
+@UseGuards(AuthSessionGuard)
 @UseFilters(ApiErrorFilter)
 export class FamilyController {
   constructor(private readonly service: FamilyService) {}
@@ -135,7 +136,7 @@ export class FamilyController {
     description: '미가입이면 result는 null입니다.',
   })
   @FamilyResponse(FamilyDto, { nullable: true })
-  async getFamily(@Req() req: AuthenticatedRequest) {
+  async getFamily(@Req() req: AuthRequest) {
     return familyResult(await this.service.getFamily(req.user.id));
   }
 
@@ -147,7 +148,7 @@ export class FamilyController {
   })
   @FamilyResponse(FamilyDashboardDto)
   @FamilyErrorResponse({ status: 403, description: '가족 소속 필요' })
-  async dashboard(@Req() req: AuthenticatedRequest) {
+  async dashboard(@Req() req: AuthRequest) {
     return familyResult(await this.service.getDashboard(req.user.id));
   }
 
@@ -157,7 +158,7 @@ export class FamilyController {
   })
   @FamilyResponse(FamilyMemberDto, { array: true })
   @FamilyErrorResponse({ status: 403, description: '가족 소속 필요' })
-  async members(@Req() req: AuthenticatedRequest) {
+  async members(@Req() req: AuthRequest) {
     return familyResult(await this.service.getMembers(req.user.id));
   }
 
@@ -166,7 +167,7 @@ export class FamilyController {
   @FamilyResponse(IssuedInvitationDto, { status: 201 })
   @FamilyErrorResponse({ status: 403, description: '가족 관리자 권한 필요' })
   @FamilyErrorResponse({ status: 503, description: '초대 코드 발급 불가' })
-  async issue(@Req() req: AuthenticatedRequest) {
+  async issue(@Req() req: AuthRequest) {
     return familyResult(await this.service.issueInvitation(req.user.id), 201);
   }
 
@@ -179,7 +180,7 @@ export class FamilyController {
   @FamilyResponse(VerifiedInvitationDto)
   @InvitationResponses()
   async verify(
-    @Req() req: AuthenticatedRequest,
+    @Req() req: AuthRequest,
     @Body() body: InvitationCodeDto,
     @Res({ passthrough: true }) res: Response,
   ) {
@@ -208,7 +209,7 @@ export class FamilyController {
     description: '이미 가입했거나 가족 정원 초과',
   })
   async accept(
-    @Req() req: AuthenticatedRequest,
+    @Req() req: AuthRequest,
     @Body() body: InvitationCodeDto,
     @Res({ passthrough: true }) res: Response,
   ) {
@@ -229,7 +230,7 @@ export class FamilyController {
   @ApiOperation({ summary: '내 텍스트·이미지 검사 공유 설정 조회' })
   @FamilyResponse(SharingSettingsDto)
   @FamilyErrorResponse({ status: 403, description: '가족 소속 필요' })
-  async getSharing(@Req() req: AuthenticatedRequest) {
+  async getSharing(@Req() req: AuthRequest) {
     return familyResult(await this.service.getSharingSettings(req.user.id));
   }
 
@@ -244,7 +245,7 @@ export class FamilyController {
   @FamilyErrorResponse({ status: 403, description: '가족 소속 필요' })
   @FamilyErrorResponse({ status: 503, description: '공유 안내 버전 미설정' })
   async updateSharing(
-    @Req() req: AuthenticatedRequest,
+    @Req() req: AuthRequest,
     @Body() body: UpdateSharingSettingsDto,
   ) {
     return familyResult(
@@ -256,7 +257,7 @@ export class FamilyController {
   @ApiOperation({ summary: '가족 동기화 모드 조회' })
   @FamilyResponse(SyncSettingsDto)
   @FamilyErrorResponse({ status: 403, description: '가족 소속 필요' })
-  async getSyncSettings(@Req() req: AuthenticatedRequest) {
+  async getSyncSettings(@Req() req: AuthRequest) {
     return familyResult(await this.service.getSyncSettings(req.user.id));
   }
 
@@ -269,7 +270,7 @@ export class FamilyController {
   @FamilyErrorResponse({ status: 400, description: '잘못된 동기화 모드' })
   @FamilyErrorResponse({ status: 403, description: '가족 관리자 권한 필요' })
   async updateSyncSettings(
-    @Req() req: AuthenticatedRequest,
+    @Req() req: AuthRequest,
     @Body() body: SyncSettingsDto,
   ) {
     return familyResult(
@@ -281,7 +282,7 @@ export class FamilyController {
   @ApiOperation({ summary: '내 가족 알림 수신 설정 조회' })
   @FamilyResponse(NotificationSettingsDto)
   @FamilyErrorResponse({ status: 403, description: '가족 소속 필요' })
-  async getNotificationSettings(@Req() req: AuthenticatedRequest) {
+  async getNotificationSettings(@Req() req: AuthRequest) {
     return familyResult(await this.service.notificationSettings(req.user.id));
   }
 
@@ -297,7 +298,7 @@ export class FamilyController {
   })
   @FamilyErrorResponse({ status: 403, description: '가족 소속 필요' })
   async updateNotificationSettings(
-    @Req() req: AuthenticatedRequest,
+    @Req() req: AuthRequest,
     @Body()
     {
       dangerNotificationsEnabled,
@@ -318,7 +319,7 @@ export class FamilyController {
   @ApiOperation({ summary: '가족 암구호 설정 및 질문 조회' })
   @FamilyResponse(SafeCodeDto)
   @FamilyErrorResponse({ status: 403, description: '가족 소속 필요' })
-  async getSafeCode(@Req() req: AuthenticatedRequest) {
+  async getSafeCode(@Req() req: AuthRequest) {
     return familyResult(await this.service.getSafeCode(req.user.id));
   }
 
@@ -335,7 +336,7 @@ export class FamilyController {
   })
   @FamilyErrorResponse({ status: 503, description: '재인증 검증기 미연동' })
   async updateSafeCode(
-    @Req() req: AuthenticatedRequest,
+    @Req() req: AuthRequest,
     @Body() body: UpdateSafeCodeDto,
   ) {
     return familyResult(
@@ -343,7 +344,7 @@ export class FamilyController {
     );
   }
 
-  private clientIp(req: AuthenticatedRequest) {
+  private clientIp(req: AuthRequest) {
     return req.ip ?? req.socket.remoteAddress ?? 'unknown';
   }
 
