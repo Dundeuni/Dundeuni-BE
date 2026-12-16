@@ -57,7 +57,8 @@ export class ImageModelPublicResultDto {
   @ApiProperty({ enum: ['SUCCEEDED', 'FAILED'] })
   status!: AiModelStatus;
   @ApiProperty({
-    description: '모델 이름(CuRe/TruFor). 기존 modelName 필드를 유지합니다.',
+    description:
+      '1차 모델 이름(CuRe/TruFor/FUSED/STRIDE). 기존 modelName 필드를 유지합니다.',
   })
   modelName!: string;
   @ApiProperty() modelVersion!: string;
@@ -67,7 +68,7 @@ export class ImageModelPublicResultDto {
     minimum: 0,
     maximum: 100,
     nullable: true,
-    description: '0~100 정수 또는 null',
+    description: '1차 표시 점수. 재검사로 판정이 달라지면 null',
   })
   displayScore!: number | null;
   @ApiProperty({
@@ -83,7 +84,8 @@ export class ImageModelPublicResultDto {
   decision!: AiModelDecision | null;
   @ApiProperty({
     type: 'array',
-    description: '모델별 판단 근거. 공백·중복 제거, 없거나 실패한 모델은 빈 배열. 대응 안내는 GET guides에서 제공합니다.',
+    description:
+      '모델별 판단 근거. 공백·중복 제거, 없거나 실패한 모델은 빈 배열. 대응 안내는 GET guides에서 제공합니다.',
     items: {
       type: 'object',
       required: ['description'],
@@ -157,4 +159,5 @@ export interface AiImageAnalysisResponseV02 extends Omit<
   generation: AiModelResultV02 | null;
   manipulation: AiModelResultV02 | null;
   overallResult: ImageOverallResult;
+  recheck?: unknown;
 }

@@ -104,7 +104,7 @@ export class PhotoSelectionController {
   @ApiOperation({
     summary: '선택한 원본 또는 사진 영역 분석',
     description:
-      'original의 elementId이면 업로드 원본 바이트를 그대로 사용하고, elements의 elementId이면 저장 좌표로 crop 후 기존 CuRe/FUSED 및 요약 경로 호출. 성공하면 업로드 삭제. 결과는 기존 GET /api/analysis/{analysisId}로 조회하며 photoSelection에 출처 좌표가 저장됩니다.',
+      'original의 elementId이면 업로드 원본 바이트를 그대로 사용하고, elements의 elementId이면 저장 좌표로 crop 후 이미지 분석 및 요약 경로 호출. 성공하면 업로드 삭제. 결과는 기존 GET /api/analysis/{analysisId}로 조회하며 photoSelection에 출처 좌표가 저장됩니다.',
   })
   @ApiBody({ type: SelectPhotoDto })
   @ApiResponse({ status: 202, description: '기존 ANALYSIS202 응답' })
@@ -114,7 +114,12 @@ export class PhotoSelectionController {
     @Body(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }))
     body: SelectPhotoDto,
   ) {
-    return this.service.select(request.user.id, id, body.elementId);
+    return this.service.select(
+      request.user.id,
+      id,
+      body.elementId,
+      request.res?.locals.analysisStartedAt,
+    );
   }
 
   @Delete(':uploadId')

@@ -64,7 +64,7 @@ export class AnalysisController {
   @ApiOperation({
     summary: '이미지 분석 결과 상세 조회',
     description:
-      '저장된 분석 및 모델별 결과를 조회합니다. 완료된 이미지의 대표 판정은 위험·주의·안전입니다. 저장된 구조화 요약도 함께 반환합니다. PENDING이면 동일 API를 재조회합니다.',
+      '저장된 분석 및 모델별 결과를 조회합니다. 완료된 이미지의 대표 판정은 위험·주의·안전입니다. 재검사로 판정이 바뀐 축은 표시 점수를 null로 반환합니다. 저장된 구조화 요약도 함께 반환합니다. PENDING이면 동일 API를 재조회합니다.',
   })
   @ApiResponse({ status: 200, type: AnalysisResultResponseDto })
   @ApiResponse({ status: 401, description: 'AUTH401: JWT 인증 실패' })
@@ -300,6 +300,12 @@ export class AnalysisController {
         'COMMON400',
         'IMAGE에는 sourceType과 text를 전달할 수 없습니다.',
       );
-    return this.service.create(request.user.id, file, idempotencyKey);
+    return this.service.create(
+      request.user.id,
+      file,
+      idempotencyKey,
+      undefined,
+      request.res?.locals.analysisStartedAt,
+    );
   }
 }

@@ -17,7 +17,8 @@ import { PhoneRiskService } from './phone-risk.service';
 import { ApickPhoneProvider } from './apick-phone.provider';
 import { UploadedImageCleanupInterceptor } from './uploaded-image-cleanup.interceptor';
 import { AuthModule } from '../auth/auth.module';
-import { Module } from '@nestjs/common';
+import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
+import type { Request, Response, NextFunction } from 'express';
 import { ConfigService } from '@nestjs/config';
 import { TextAiWorkflowService } from './text-ai-workflow.service';
 import {
@@ -93,4 +94,13 @@ import {
     },
   ],
 })
-export class AnalysisModule {}
+export class AnalysisModule implements NestModule {
+  configure(consumer: MiddlewareConsumer) {
+    consumer
+      .apply((_req: Request, res: Response, next: NextFunction) => {
+        res.locals.analysisStartedAt = Date.now();
+        next();
+      })
+      .forRoutes(AnalysisController, PhotoSelectionController);
+  }
+}

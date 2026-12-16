@@ -1,3 +1,4 @@
+import { effectiveModel, Reviews } from './image-recheck';
 import { Injectable } from '@nestjs/common';
 import {
   Analysis,
@@ -167,7 +168,11 @@ export class AnalysisRepository {
     ]);
   }
 
-  private modelWrites(analysisId: string, result: ImageModelsPublicResultDto) {
+  private modelWrites(
+    analysisId: string,
+    result: ImageModelsPublicResultDto,
+    reviews?: Reviews,
+  ) {
     const models: [ImageModelKind, ImageModelPublicResultDto | null][] = [
       ['GENERATION', result.generation],
       ['MANIPULATION', result.manipulation],
@@ -197,6 +202,9 @@ export class AnalysisRepository {
       }
       // 화이트리스트: rawScore, 이미지/crop, localization, error 원문은 영구 저장하지 않는다.
       const data = {
+        recheck:
+          reviews?.[kind === 'GENERATION' ? 'generation' : 'manipulation'] ??
+          Prisma.DbNull,
         status: value.status,
         displayScore: value.displayScore,
         decision: value.decision,
@@ -224,10 +232,13 @@ export class AnalysisRepository {
     id: string,
     result: ImageModelsPublicResultDto,
     completedAt: Date,
+    reviews?: Reviews,
   ): Promise<Analysis> {
     const generation =
-      result.generation?.status === 'SUCCEEDED' ? result.generation : null;
-    const writes = this.modelWrites(id, result);
+      result.generation?.status === 'SUCCEEDED'
+        ? effectiveModel('generation', result.generation, reviews?.generation)
+        : null;
+    const writes = this.modelWrites(id, result, reviews);
     const saved = await this.prisma.$transaction([
       ...writes,
       this.prisma.analysis.update({

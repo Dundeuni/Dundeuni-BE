@@ -80,3 +80,14 @@ P0은 회원가입·로그인, 사용자 프로필, 이미지·텍스트·URL �
 직접 입력은 application/json의 `{"type":"TEXT","sourceType":"DIRECT","text":"분석할 메시지"}`로 요청합니다. 기존 JSON의 sourceType 생략은 DIRECT로 유지합니다. 문자 캡처는 multipart/form-data의 `type=TEXT`, `sourceType=SCREEN_CROP`, `file`로 전송하세요. 일반 이미지 생성·변조 분석은 sourceType 없이 `type=IMAGE`, `file`로 요청합니다.
 
 `NODE_ENV=development`에서만 공통 RequestUserGuard가 development-user를 사용합니다. production 및 기타 환경에서는 POST에 JWT Bearer가 필요하며 sub로 저장합니다. 로그인·토큰 발급 기능은 제공하지 않습니다. 자세한 계약은 [POST TEXT/OCR](docs/API-POST-TEXT-OCR.md)을 참고하세요.
+
+### STRIDE와 이미지 재검사
+
+먼저 `20261216010000_image_model_recheck` 마이그레이션을 적용하고 Prisma Client를 생성한다. 기존 행의 `recheck`는 NULL이며 재검사 설정을 바꿔도 과거 판정은 유지된다.
+
+- 기본값은 `DUNDEUNI_RECHECK=0`이다. 1차 STRIDE 판정은 이 설정과 무관하게 지원한다.
+- AI 서버에서 재검사를 별도로 활성화한다. BE에는 승인된 정책의 SHA-256을 소문자 16진수 64자리로 `DUNDEUNI_RECHECK_POLICY_SHA256`에 설정하고 `DUNDEUNI_RECHECK=1`로 재시작한다. 예시 응답의 테스트 해시는 사용하지 않는다.
+- 기존 multipart에 필드를 추가하지 않는다. 활성화하면 요청 시작부터 9초와 `AI_REQUEST_TIMEOUT_MS` 중 짧은 시간을 적용한다. 응답이 도착하지 않으면 기존 분석 오류로 처리한다. 응답 내 후속 단계만 중단되면 경고가 없는 해당 축을 미확정으로 표시한다.
+- 정책 해시가 없거나 다르면 후속 WARNING과 CLEAR를 신뢰하지 않는다. AI 서버가 재검사 근거를 보내지 않아도 1차 경고는 유지하며 무경고는 미확정으로 처리한다.
+
+[이미지 분석 API의 판정 및 저장 규칙](docs/api/analysis.md#이미지-재검사)
