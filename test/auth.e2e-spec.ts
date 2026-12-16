@@ -76,7 +76,10 @@ class MemoryRepository {
   }
   async revokeSession(id: string, userId: string) {
     const row = this.sessions.get(id);
-    if (row && row.userId === userId) row.revokedAt = new Date();
+    if (!row || row.userId !== userId || row.expiresAt <= new Date())
+      return false;
+    row.revokedAt ??= new Date();
+    return true;
   }
 }
 const secret = 'local-auth-test-secret-at-least-32-bytes';
@@ -259,9 +262,64 @@ describe('Local authentication HTTP contract', () => {
       .expect(401);
     await me(second.accessToken).expect(200);
   });
+  it('only accepts a valid access JWT for an owned, unexpired logout target', async () => {
+    const session = await signup();
+    const sid = [...repo.sessions.keys()][0];
+    const sign = (
+      id: string,
+      expiresIn = 900,
+      tokenUse = 'access',
+      audience = 'dundeuni-app',
+    ) =>
+      new JwtService().sign(
+        { sid: id, tokenUse },
+        {
+          secret,
+          issuer: 'dundeuni',
+          audience,
+          subject: session.user.id,
+          expiresIn,
+        },
+      );
+    const logout = (token: string) =>
+      post('logout').set('Authorization', 'Bearer ' + token);
+    await post('logout').expect(401);
+    const [h, p] = session.accessToken.split('.');
+    const invalid = [
+      session.refreshToken,
+      h + '.' + p + '.' + Buffer.alloc(32).toString('base64url'),
+      sign(sid, -1),
+      sign(sid, 900, 'refresh'),
+      sign(sid, 900, 'access', 'another-app'),
+      sign(randomUUID()),
+    ];
+    for (const token of invalid) await logout(token).expect(401);
+    await me(session.accessToken).expect(200);
+    await logout(session.accessToken).expect(200);
+    for (const token of invalid) await logout(token).expect(401);
+    await logout(session.accessToken).expect(200);
+    await me(session.accessToken).expect(401);
+  });
+  it('reports a failed revocation rather than acknowledging logout', async () => {
+    const session = await signup();
+    const spy = jest
+      .spyOn(repo, 'revokeSession')
+      .mockRejectedValueOnce(new Error('database unavailable'));
+    try {
+      await post('logout')
+        .set('Authorization', 'Bearer ' + session.accessToken)
+        .expect(500);
+      await me(session.accessToken).expect(200);
+    } finally {
+      spy.mockRestore();
+    }
+  });
   it('rejects expired refresh sessions and access to expired sessions', async () => {
     const first = await signup();
     [...repo.sessions.values()][0].expiresAt = new Date(Date.now() - 1000);
+    await post('logout')
+      .set('Authorization', 'Bearer ' + first.accessToken)
+      .expect(401);
     await post('refresh')
       .send({ refreshToken: first.refreshToken })
       .expect(401);

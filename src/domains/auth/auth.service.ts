@@ -106,6 +106,7 @@ export class AuthService {
     );
   }
   async logout(userId: string, sessionId: string) {
-    await this.repository.revokeSession(sessionId, userId);
+    if (!(await this.repository.revokeSession(sessionId, userId)))
+      throw new ApiError(401, 'AUTH401', '유효한 세션이 필요합니다.');
   }
 }

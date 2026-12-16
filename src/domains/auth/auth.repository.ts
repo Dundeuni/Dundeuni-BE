@@ -73,10 +73,24 @@ export class AuthRepository {
     });
     return result.count === 1;
   }
-  async revokeSession(id: string, userId: string) {
-    await this.prisma.authSession.updateMany({
-      where: { id, userId, revokedAt: null },
-      data: { revokedAt: new Date() },
+  async revokeSession(id: string, userId: string): Promise<boolean> {
+    const now = new Date();
+    // Match the session, not its rotating refresh hash. Never overwrite the
+    // original revocation timestamp when a concurrent request wins.
+    const result = await this.prisma.authSession.updateMany({
+      where: { id, userId, revokedAt: null, expiresAt: { gt: now } },
+      data: { revokedAt: now },
     });
+    if (result.count === 1) return true;
+    const revoked = await this.prisma.authSession.findFirst({
+      where: {
+        id,
+        userId,
+        revokedAt: { not: null },
+        expiresAt: { gt: new Date() },
+      },
+      select: { id: true },
+    });
+    return revoked !== null;
   }
 }
