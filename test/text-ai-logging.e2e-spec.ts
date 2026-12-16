@@ -30,8 +30,8 @@ describe('TEXT AI failure diagnostics', () => {
       const analysisId = randomUUID();
       const repository = {
         createText: jest.fn().mockResolvedValue({ id: analysisId }),
-        analyzing: jest.fn().mockResolvedValue(undefined),
-        fail: jest.fn().mockResolvedValue(undefined),
+        analyzingText: jest.fn().mockResolvedValue(undefined),
+        failText: jest.fn().mockResolvedValue(undefined),
       };
       const log = jest
         .spyOn(Logger.prototype, 'log')
@@ -87,7 +87,10 @@ describe('TEXT AI failure diagnostics', () => {
         upstreamStatus: status,
         durationMs: expect.any(Number),
       });
-      expect(repository.fail).toHaveBeenCalledWith(analysisId, 'ANALYSIS503');
+      expect(repository.failText).toHaveBeenCalledWith(
+        analysisId,
+        'ANALYSIS503',
+      );
       expect(JSON.stringify(warn.mock.calls)).not.toMatch(
         /private|Authorization|Bearer/,
       );
@@ -116,14 +119,14 @@ describe('TEXT AI completion logs', () => {
       };
       const repository = {
         createText: jest.fn().mockResolvedValue({ id: analysisId }),
-        analyzing: jest.fn().mockResolvedValue(undefined),
+        analyzingText: jest.fn().mockResolvedValue(undefined),
         completeText: jest.fn().mockImplementation(
           () =>
             new Promise((resolve) => {
               finishSave = () => resolve(saved);
             }),
         ),
-        fail: jest.fn(),
+        failText: jest.fn(),
       };
       const respond = async (...args: any[]) => {
         const context = args[0];

@@ -1,18 +1,28 @@
+import { PhoneUsageService } from '../src/domains/analysis/phone-usage.service';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { HttpService } from '@nestjs/axios';
 import { of, throwError } from 'rxjs';
 import request from 'supertest';
+import {
+  historySecret,
+  historyToken,
+  historySessions,
+} from './fixtures/history-test-app';
 import { PhoneAnalysisController } from '../src/domains/analysis/phone-analysis.controller';
 import { PhoneAnalysisService } from '../src/domains/analysis/phone-analysis.service';
 import { PhoneAnalysisRepository } from '../src/domains/analysis/phone-analysis.repository';
 import { PhoneRiskService } from '../src/domains/analysis/phone-risk.service';
 import { ApickPhoneProvider } from '../src/domains/analysis/apick-phone.provider';
+import { AuthRepository } from '../src/domains/auth/auth.repository';
+import { AuthTokenService } from '../src/domains/auth/auth-token.service';
+import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 
-const secret = 'phone-test-secret';
+const secret = historySecret;
+const token = historyToken();
 const wire = (data: object = {}) => ({
   data: {
     success: 1,
@@ -27,6 +37,7 @@ const wire = (data: object = {}) => ({
 describe('PB-04 phone analysis (mock HTTP and DB)', () => {
   let app: INestApplication;
   const post = jest.fn();
+  const reserve = jest.fn();
   const create = jest.fn(),
     update = jest.fn();
   let previousKey: string | undefined;
@@ -36,12 +47,25 @@ describe('PB-04 phone analysis (mock HTTP and DB)', () => {
       controllers: [PhoneAnalysisController],
       providers: [
         PhoneAnalysisService,
+        PhoneUsageService,
         PhoneAnalysisRepository,
         PhoneRiskService,
         ApickPhoneProvider,
-        { provide: ConfigService, useValue: { get: () => secret } },
+        JwtService,
+        AuthTokenService,
+        { provide: AuthRepository, useValue: historySessions },
+        {
+          provide: ConfigService,
+          useValue: new ConfigService({
+            JWT_ACCESS_SECRET: secret,
+            PHONE_DAILY_LIMIT: '2',
+          }),
+        },
         { provide: HttpService, useValue: { post } },
-        { provide: PrismaService, useValue: { analysis: { create, update } } },
+        {
+          provide: PrismaService,
+          useValue: { analysis: { create, update }, $queryRaw: reserve },
+        },
       ],
     }).compile();
     app = module.createNestApplication();
@@ -59,6 +83,7 @@ describe('PB-04 phone analysis (mock HTTP and DB)', () => {
   beforeEach(() => {
     jest.resetAllMocks();
     process.env.APICK_AUTH_KEY = 'mock-key';
+    reserve.mockResolvedValue([{ count: 1 }]);
     post.mockReturnValue(of({ status: 200, data: wire() }));
     create.mockResolvedValue({ id: 'd734f69e-ce2e-4914-8a2e-230713d37c96' });
     update.mockResolvedValue({});
@@ -66,7 +91,36 @@ describe('PB-04 phone analysis (mock HTTP and DB)', () => {
   const send = (phoneNumber: unknown = '01012345678') =>
     request(app.getHttpServer())
       .post('/api/analyses/phone')
+      .auth(token, { type: 'bearer' })
       .send({ phoneNumber });
+  it('rejects concurrent requests above the paid-call limit before HTTP', async () => {
+    let count = 0;
+    reserve.mockImplementation(async () => (++count <= 2 ? [{ count }] : []));
+    const responses = await Promise.all([send(), send(), send(), send()]);
+    expect(responses.map((r) => r.status).sort()).toEqual([201, 201, 429, 429]);
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(
+      responses
+        .filter((r) => r.status === 429)
+        .every((r) => r.body.code === 'USAGE429'),
+    ).toBe(true);
+  });
+  it.each([
+    '01012345678',
+    '0212345678',
+    '010-1234-5678',
+    1012345678,
+    '01012345678+',
+  ])('never stores a phone-like report count %s', async (count) => {
+    post.mockReturnValue(
+      of({ status: 200, data: wire({ spam_count: count }) }),
+    );
+    await send().expect(503);
+    expect(update.mock.calls.every(([args]) => !args.data.phoneResult)).toBe(
+      true,
+    );
+    expect(JSON.stringify(update.mock.calls)).not.toContain(String(count));
+  });
   test.each([
     '01012345678',
     '010-1234-5678',
@@ -81,7 +135,7 @@ describe('PB-04 phone analysis (mock HTTP and DB)', () => {
       status: 'COMPLETED',
     });
     expect(create.mock.calls[0][0].data).toMatchObject({
-      userId: 'development-user',
+      userId: '00000000-0000-4000-8000-000000000001',
       type: 'PHONE',
       status: 'ANALYZING',
     });
@@ -109,16 +163,32 @@ describe('PB-04 phone analysis (mock HTTP and DB)', () => {
     expect(create).not.toHaveBeenCalled();
     expect(post).not.toHaveBeenCalled();
   });
-  test('accepts requests without JWT', async () => {
+  test('requires JWT', async () => {
     expect(
       (
         await request(app.getHttpServer())
           .post('/api/analyses/phone')
           .send({ phoneNumber: '01012345678' })
       ).status,
-    ).toBe(201);
-    expect(post).toHaveBeenCalledTimes(1);
+    ).toBe(401);
+    expect(post).not.toHaveBeenCalled();
   });
+  test.each(['(010) 1234-5678', '+82 (10) 1234 5678', '02.1234.5678'])(
+    'redacts provider phone echoes from all stored free text: %s',
+    async (echo) => {
+      post.mockReturnValue(
+        of({
+          status: 200,
+          data: wire({ spam: echo, cyber_crime: echo, registed_date: echo }),
+        }),
+      );
+      expect((await send()).status).toBe(201);
+      const saved = update.mock.calls[0][0].data.phoneResult.update;
+      expect(JSON.stringify(saved)).not.toContain(echo);
+      expect(JSON.stringify(saved)).not.toMatch(/1234|5678/);
+      expect(saved.spamType).toContain('[REDACTED]');
+    },
+  );
   test('normalizes range counts and preserves source, excludes number', async () => {
     post.mockReturnValue(
       of({
@@ -136,10 +206,15 @@ describe('PB-04 phone analysis (mock HTTP and DB)', () => {
       reportCount: 1000,
       reportCountRaw: '1000+',
       riskLevel: 'DANGER',
-      normalizedData: {
-        reportCountIsRange: true,
-        registeredDate: '2024-06-18',
-      },
+    });
+    const persisted = update.mock.calls[0][0].data.phoneResult.update;
+    expect(persisted).not.toHaveProperty('rawData');
+    expect(persisted).not.toHaveProperty('normalizedData');
+    expect(JSON.stringify(persisted)).not.toMatch(/01012345678|mock-key/);
+    expect(persisted).toMatchObject({
+      reportCount: 1000,
+      reportCountRaw: '1000+',
+      riskLevel: 'DANGER',
     });
   });
   test.each([{}, { spam: null, spam_count: null }, { spam_count: 2 }])(
@@ -211,12 +286,14 @@ describe('PB-04 phone analysis (mock HTTP and DB)', () => {
     update.mockRejectedValue(new Error('db'));
     expect((await send()).body.code).toBe('INTERNAL_SERVER_ERROR');
   });
-  test('documents route without authentication', () => {
+  test('documents route and authentication', () => {
     const doc = SwaggerModule.createDocument(
       app,
       new DocumentBuilder().addBearerAuth().build(),
     );
-    expect(doc.paths['/api/analyses/phone'].post?.security).toBeUndefined();
+    expect(doc.paths['/api/analyses/phone'].post?.security).toEqual([
+      { bearer: [] },
+    ]);
     expect(
       doc.paths['/api/analyses/phone'].post?.responses['201'],
     ).toBeDefined();

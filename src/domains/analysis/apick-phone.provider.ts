@@ -1,3 +1,4 @@
+import { redactPhoneText } from './phone-privacy.policy';
 import { Injectable } from '@nestjs/common';
 import { HttpService } from '@nestjs/axios';
 import { firstValueFrom } from 'rxjs';
@@ -89,7 +90,7 @@ export class ApickPhoneProvider {
         if (typeof value !== 'string' || value.length > 2000)
           throw unavailable();
         // Provider fields may unexpectedly contain the input number. Never persist it.
-        return value.replace(/\d(?:[\s-]*\d){8,}/g, '[REDACTED]');
+        return redactPhoneText(value);
       };
       const spamType = text('spam'),
         cyberCrime = text('cyber_crime'),
@@ -102,7 +103,11 @@ export class ApickPhoneProvider {
       )
         throw unavailable();
       const raw = count == null ? null : String(count);
-      if (raw !== null && !/^\d+\+?$/.test(raw)) throw unavailable();
+      if (
+        raw !== null &&
+        (!/^\d{1,8}\+?$/.test(raw) || raw.replace(/\D/g, '') === number)
+      )
+        throw unavailable();
       const reportCount = raw === null ? null : Number(raw.replace('+', ''));
       if (
         reportCount !== null &&

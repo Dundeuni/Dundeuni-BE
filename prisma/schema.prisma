@@ -83,6 +83,7 @@ model Analysis {
 
   @@unique([userId, idempotencyKey])
   @@index([userId, status, completedAt])
+  @@index([expiresAt, id])
   @@map("analysis_requests")
 }
 
@@ -277,4 +278,12 @@ model EmailVerification {
   windowEndsAt   DateTime
 
   @@map("email_verifications")
+}
+
+model PhoneDailyUsage {
+  userId String
+  day String
+  count Int
+  @@id([userId, day])
+  @@map("phone_daily_usage")
 }

@@ -1,5 +1,13 @@
+import { AnalysisExpiryCleanupService } from './analysis-expiry-cleanup.service';
+import { AnalysisExpiryRepository } from './analysis-expiry.repository';
+import { AnalysisHistoryService } from './analysis-history.service';
+import { AnalysisHistoryRepository } from './analysis-history.repository';
+import { ImageHistorySummaryService } from './image-history-summary.service';
+import { PhoneHistoryService } from './phone-history.service';
+import { PhoneUsageService } from './phone-usage.service';
+import { AnalysisHistoryController } from './analysis-history.controller';
 import { GeminiOcrClient } from './gemini-ocr.client';
-import { AccessTokenGuard } from '../../common/auth/access-token.guard';
+import { BoundedPhotoUploadInterceptor } from './photo-upload.interceptor';
 import {
   HistoryController,
   HistoryDeleteController,
@@ -61,6 +69,7 @@ import {
     }),
   ],
   controllers: [
+    AnalysisHistoryController,
     HistoryController,
     HistoryDeleteController,
     AnalysisController,
@@ -68,6 +77,13 @@ import {
     PhoneAnalysisController,
   ],
   providers: [
+    AnalysisExpiryCleanupService,
+    AnalysisExpiryRepository,
+    AnalysisHistoryService,
+    AnalysisHistoryRepository,
+    ImageHistorySummaryService,
+    PhoneHistoryService,
+    PhoneUsageService,
     PhotoSelectionGuard,
     PhotoSelectionService,
     PhotoRegionDetector,
@@ -78,7 +94,7 @@ import {
     UploadedImageCleanupInterceptor,
     PrismaService,
     RequestUserGuard,
-    AccessTokenGuard,
+    BoundedPhotoUploadInterceptor,
     AnalysisService,
     AnalysisSummaryRepository,
     AnalysisSummaryWorker,

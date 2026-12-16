@@ -18,7 +18,7 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { FileInterceptor } from '@nestjs/platform-express';
+import { BoundedPhotoUploadInterceptor } from './photo-upload.interceptor';
 import {
   ApiBearerAuth,
   ApiBody,
@@ -27,10 +27,8 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import {
-  AccessTokenGuard,
-  AuthenticatedRequest,
-} from '../../common/auth/access-token.guard';
+import { AuthenticatedRequest } from '../../common/auth/access-token.guard';
+import { AuthSessionGuard } from '../auth/auth-session.guard';
 import { ApiErrorFilter } from '../../common/http/api-error';
 import { PhotoSelectionService } from './photo-selection.service';
 import { PhotoUploadResponseDto, SelectPhotoDto } from './photo-selection.dto';
@@ -40,10 +38,15 @@ import { UploadedImageCleanupInterceptor } from './uploaded-image-cleanup.interc
 export class PhotoSelectionGuard implements CanActivate {
   constructor(
     private readonly config: ConfigService,
-    private readonly tokens: AccessTokenGuard,
+    private readonly tokens: AuthSessionGuard,
   ) {}
   canActivate(context: ExecutionContext) {
-    if (this.config.get('NODE_ENV') === 'development') {
+    if (
+      process.env.NODE_ENV !== 'production' &&
+      this.config.get('NODE_ENV') === 'development' &&
+      !context.switchToHttp().getRequest<AuthenticatedRequest>().headers
+        .authorization
+    ) {
       context.switchToHttp().getRequest<AuthenticatedRequest>().user = {
         id: 'development-user',
       };
@@ -81,7 +84,11 @@ export class PhotoSelectionController {
     description:
       'uploadId, image.width/height, expiresAt, elements[{elementId,bbox}] 반환',
   })
-  @UseInterceptors(UploadedImageCleanupInterceptor, FileInterceptor('file'))
+  @ApiResponse({ status: 413, description: 'COMMON413: 업로드 파일 크기 초과' })
+  @UseInterceptors(
+    UploadedImageCleanupInterceptor,
+    BoundedPhotoUploadInterceptor,
+  )
   extract(
     @Req() request: AuthenticatedRequest,
     @UploadedFile() file?: Express.Multer.File,
