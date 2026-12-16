@@ -1,0 +1,27 @@
+import { Module } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import { JwtModule } from '@nestjs/jwt';
+import { PrismaService } from '../../prisma/prisma.service';
+import { AuthController } from './auth.controller';
+import { AuthService } from './auth.service';
+import { AuthRepository } from './auth.repository';
+import { AuthTokenService } from './auth-token.service';
+import { PasswordService } from './password.service';
+import { AuthSessionGuard } from './auth-session.guard';
+import { AuthRateLimitGuard } from './auth-rate-limit.guard';
+
+@Module({
+  imports: [ConfigModule, JwtModule.register({})],
+  controllers: [AuthController],
+  providers: [
+    PrismaService,
+    AuthService,
+    AuthRepository,
+    AuthTokenService,
+    PasswordService,
+    AuthSessionGuard,
+    AuthRateLimitGuard,
+  ],
+  exports: [AuthSessionGuard, AuthRepository, AuthTokenService],
+})
+export class AuthModule {}
