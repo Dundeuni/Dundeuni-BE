@@ -24,6 +24,7 @@ export class SignupDto extends LoginDto {
   )
   @IsString()
   @Length(2, 30)
+  // eslint-disable-next-line no-control-regex -- Nicknames must exclude ASCII control characters.
   @Matches(/^[^\u0000-\u001f\u007f]+$/)
   nickname!: string;
 }

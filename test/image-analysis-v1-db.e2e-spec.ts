@@ -816,6 +816,16 @@ dbDescribe('V1 Prisma storage in isolated local schema', () => {
       .get(`/api/analysis/${row.id}/summary`)
       .expect(200);
     expect(response.body.result).toMatchObject({ summary, ...detail });
+    const image = await request(app.getHttpServer())
+      .get(`/api/analysis/${row.id}`)
+      .expect(200);
+    expect(image.body.result).toMatchObject({
+      ...response.body.result,
+      summaryStatus: 'COMPLETED',
+      summaryModel: 'gemini-test',
+      summarizedAt: expect.any(String),
+    });
+    expect(image.body.result).not.toHaveProperty('summaryDetail');
     expect(adapter).toHaveBeenCalledTimes(2);
     expect(
       (await repository.findWithModelResults(row.id))?.modelResults,
@@ -870,7 +880,32 @@ dbDescribe('V1 Prisma storage in isolated local schema', () => {
       reassurance: null,
     });
     expect(summary.text).not.toContain('private@example.test');
-    expect((await getImage()).body).toEqual(before.body);
+    expect(before.body.result).toMatchObject({
+      status: 'COMPLETED',
+      summaryStatus: 'PENDING',
+      summary: null,
+      summaryModel: null,
+      summarizedAt: null,
+      detailedReasons: [],
+      actionGuides: [],
+      reassurance: null,
+    });
+    const after = await getImage();
+    // Only the asynchronous summary status may change on terminal failure.
+    expect(after.body).toStrictEqual({
+      ...before.body,
+      result: { ...before.body.result, summaryStatus: 'FAILED' },
+    });
+    expect(after.body.result).toMatchObject(summary.body.result);
+    expect(after.text).not.toContain('private@example.test');
+    expect(await repository.findWithModelResults(row.id)).toMatchObject({
+      status: 'COMPLETED',
+      summaryStatus: 'FAILED',
+      summaryDetail: null,
+      summary: null,
+      summaryModel: null,
+      summarizedAt: null,
+    });
     expect(adapter).toHaveBeenCalledTimes(1);
   });
 

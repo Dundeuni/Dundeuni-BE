@@ -1,4 +1,5 @@
-import { AnalysisModelResult } from '@prisma/client';
+import type { AnalysisSummaryFieldsDto } from './analysis-summary.dto';
+import { Analysis, AnalysisModelResult } from '@prisma/client';
 import { calculateOverallResult } from './image-analysis-policy';
 
 const reasonCatalog = {
@@ -264,4 +265,20 @@ export function summaryResponseSchema(input: SummaryInput) {
     manipulationDecision: decision(input.manipulation?.decision ?? null),
     overallDecision: text([input.overallResult.decision]),
   });
+}
+
+// The detail GET and the legacy summary GET expose the same stored snapshot.
+export function publicSummary(row: Analysis): AnalysisSummaryFieldsDto {
+  const summaryStatus = row.type === 'IMAGE' ? row.summaryStatus ?? null : null;
+  const completed = summaryStatus === 'COMPLETED';
+  const detail = completed ? parseSummaryDetail(row.summaryDetail) : null;
+  return {
+    summaryStatus,
+    summary: completed ? row.summary : null,
+    detailedReasons: detail?.detailedReasons ?? [],
+    actionGuides: detail?.actionGuides ?? [],
+    reassurance: detail?.reassurance ?? null,
+    summaryModel: completed ? row.summaryModel : null,
+    summarizedAt: completed ? (row.summarizedAt?.toISOString() ?? null) : null,
+  };
 }

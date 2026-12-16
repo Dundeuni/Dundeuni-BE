@@ -49,9 +49,9 @@ const row = () => ({
   createdAt: new Date(),
   completedAt: new Date(),
   expiresAt: new Date(Date.now() + 60000),
-  summary: 'separate-summary',
+  summary: '저장된 이미지 분석 요약입니다.',
   summaryStatus: 'COMPLETED',
-  summaryModel: 'private',
+  summaryModel: 'gemini-test',
   summarizedAt: new Date(),
   modelResults: [model('GENERATION'), model('MANIPULATION')],
 });
@@ -89,7 +89,7 @@ describe('analysis result GET API', () => {
   afterAll(async () => {
     await app.close();
   });
-  it('returns existing fields and safe model projections, with summary kept separate', async () => {
+  it('exposes only the public summary fields alongside safe model projections', async () => {
     const stored = row();
     repository.findWithModelResults.mockResolvedValue(stored);
     const response = await request(app.getHttpServer())
@@ -122,10 +122,64 @@ describe('analysis result GET API', () => {
         },
       },
     });
-    expect(JSON.stringify(response.body)).not.toMatch(
-      /rawScore|localization|private|summary|userId|requestHash/,
+    const {
+      summaryStatus,
+      summary,
+      detailedReasons,
+      actionGuides,
+      reassurance,
+      summaryModel,
+      summarizedAt,
+      ...analysis
+    } = response.body.result;
+    expect({
+      summaryStatus,
+      summary,
+      detailedReasons,
+      actionGuides,
+      reassurance,
+      summaryModel,
+      summarizedAt,
+    }).toStrictEqual({
+      summaryStatus: 'COMPLETED',
+      summary: stored.summary,
+      detailedReasons: [],
+      actionGuides: [],
+      reassurance: null,
+      summaryModel: stored.summaryModel,
+      summarizedAt: stored.summarizedAt.toISOString(),
+    });
+    expect(JSON.stringify({ ...response.body, result: analysis })).not.toMatch(
+      /rawScore|localization|private|summary|userId|requestHash/i,
+    );
+    expect(response.text).not.toMatch(
+      /rawScore|localization|private|summaryDetail|userId|requestHash/,
     );
   });
+  it.each(['TEXT', 'PHONE', 'URL'])(
+    'hides stale image summary data on %s records',
+    async (type) => {
+      repository.findWithModelResults.mockResolvedValue({
+        ...row(),
+        type,
+        modelResults: [],
+        imageResultStatus: null,
+      });
+      const response = await request(app.getHttpServer())
+        .get(`/api/analysis/${id}`)
+        .expect(200);
+      expect(response.body.result).toMatchObject({
+        summaryStatus: null,
+        summary: null,
+        detailedReasons: [],
+        actionGuides: [],
+        reassurance: null,
+        summaryModel: null,
+        summarizedAt: null,
+      });
+      expect(response.text).not.toContain('gemini-test');
+    },
+  );
   it('rejects invalid UUID before DB access', async () => {
     const response = await request(app.getHttpServer())
       .get('/api/analysis/invalid')
@@ -281,12 +335,28 @@ describe('analysis result GET API', () => {
         },
       });
       expect(response.body.result.guides.join(' ')).toContain(guide);
-      for (const summaryStatus of ['PENDING', 'COMPLETED', 'FAILED']) {
-        stored.summaryStatus = summaryStatus;
+      for (const summaryStatus of [null, 'PENDING', 'COMPLETED', 'FAILED']) {
+        repository.findWithModelResults.mockResolvedValue({
+          ...stored,
+          summaryStatus,
+        });
         const again = await request(app.getHttpServer())
           .get(`/api/analysis/${id}`)
           .expect(200);
-        expect(again.body).toEqual(response.body);
+        const completed = summaryStatus === 'COMPLETED';
+        expect(again.body).toStrictEqual({
+          ...response.body,
+          result: {
+            ...response.body.result,
+            summaryStatus,
+            summary: completed ? stored.summary : null,
+            summaryModel: completed ? stored.summaryModel : null,
+            summarizedAt: completed ? stored.summarizedAt.toISOString() : null,
+            detailedReasons: [],
+            actionGuides: [],
+            reassurance: null,
+          },
+        });
       }
     },
   );
@@ -339,6 +409,16 @@ describe('analysis result GET API', () => {
     expect(doc.components!.schemas!.AnalysisResultDto).toMatchObject({
       properties: {
         analysisId: expect.any(Object),
+        summaryStatus: {
+          enum: ['PENDING', 'COMPLETED', 'FAILED'],
+          nullable: true,
+        },
+        summary: { type: 'string', nullable: true },
+        detailedReasons: { type: 'array', maxItems: 2 },
+        actionGuides: { type: 'array', maxItems: 3 },
+        reassurance: { type: 'string', nullable: true },
+        summaryModel: { type: 'string', nullable: true },
+        summarizedAt: { format: 'date-time', nullable: true },
         aiGenerationScore: expect.any(Object),
         models: expect.any(Object),
         overallResult: expect.any(Object),

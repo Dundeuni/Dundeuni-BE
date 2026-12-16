@@ -11,7 +11,6 @@ import {
 } from './image-analysis-policy';
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { ApiError } from '../../common/http/api-error';
 import {
   AiImageAnalysisResponseV02,
   AiModelResultV02,

@@ -54,7 +54,8 @@ Auth와 Analysis의 Prisma schema와 migration이 포함되어 있습니다.
 - 이미지 분석 요청: `POST /api/analysis` (Bearer 인증 필수, multipart IMAGE/file)
 - 실제 AI Provider 미연동 상태에서는 `503 / ANALYSIS503`을 반환합니다. Usage는 연동 TODO입니다.
 - 계약과 미확정 정책: [Analysis API](./docs/api/analysis.md)
-- 검증: `npm run build`, `npm run typecheck`, `npm test -- --runInBand`
+- 검증은 `npm run typecheck`, `npm run lint`, `npm run build`, `npm test -- --runInBand` 순서로 실행합니다. ESLint 9는 `src/**/*.ts`를 검사하고 `npm run lint:fix`로만 자동 수정합니다.
+- 외부 AI를 호출하는 테스트는 기본적으로 건너뜁니다. [실제 AI 연동 조건](docs/AI-TEXT-INTEGRATION-E2E.md#실행-방법)을 참고하세요.
 
 ## 협업
 

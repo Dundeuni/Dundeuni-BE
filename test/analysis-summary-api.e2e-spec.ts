@@ -72,6 +72,7 @@ describe('summary HTTP API', () => {
     async (status) => {
       prisma.analysis.findFirst.mockResolvedValue({
         id,
+        type: 'IMAGE',
         summaryStatus: status,
         summary: 'stored',
         summaryModel: 'mock',
@@ -114,6 +115,7 @@ describe('summary HTTP API', () => {
     };
     prisma.analysis.findFirst.mockResolvedValue({
       id,
+      type: 'IMAGE',
       summaryStatus: 'COMPLETED',
       summary: choices.summaries[0],
       summaryDetail: detail,
@@ -129,6 +131,7 @@ describe('summary HTTP API', () => {
   it('discards unsafe stored detail without dropping the legacy summary', async () => {
     prisma.analysis.findFirst.mockResolvedValue({
       id,
+      type: 'IMAGE',
       summaryStatus: 'COMPLETED',
       summary: 'stored',
       summaryDetail: {
@@ -176,6 +179,7 @@ describe('summary HTTP API', () => {
     const get = () => request(app.getHttpServer()).get(path);
     const databaseRow = {
       id,
+      type: 'IMAGE',
       userId: owner,
       expiresAt: new Date(Date.now() + 60000),
       summaryStatus: 'PENDING',

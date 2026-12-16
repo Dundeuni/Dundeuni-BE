@@ -795,8 +795,7 @@ Gemini 네트워크 호출은 Worker에서 실행합니다. 검증에 성공하�
 작업 PK와 원자적 claim, leaseToken fencing으로 중복 완료를 차단하고 서버 재시작 시 만료 lease를 회수한다.
 Gemini 실패는 모델 결과·분석 상태·errorCode·completedAt을 변경하지 않는다.
 
-분석 상세 GET에는 요약 데이터를 추가하지 않는다. 기존 `GET /api/analysis/{analysisId}/summary`는
-삭제하지 않고 비동기 요약 상태 폴링 용도로 유지한다.
+분석 상세 GET은 저장된 요약과 상태를 함께 반환한다. 기존 `GET /api/analysis/{analysisId}/summary`도 같은 요약 필드를 제공하며 구형 클라이언트의 폴링을 지원한다.
 이 경로의 COMPLETED summary 응답은 #98의 요약본 상세 조회와 기능이 겹친다.
 #98은 요약 기록 목록·요약본 상세·최근 3건 API, 페이지네이션/정렬/소유권 및 보관 정책을 정하고,
 기존 /summary와의 호환·재사용·이관 방식을 확정해야 한다. 이번 작업에는 History API를 추가하지 않는다.
@@ -864,14 +863,14 @@ NO_CLEAR_SIGNAL 안내: “뚜렷한 의심 신호는 발견되지 않았습니�
 
 Gemini summaryStatus(PENDING/COMPLETED/FAILED)는 요약 작업 상태다.
 모델 실행 status와 overallResult 및 guides와 독립적이며 요약 실패를 위험 판정으로 표시하지 않는다.
-분석 상세에는 summaryStatus를 추가하지 않고 기존 /summary를 유지한다.
+분석 상세와 기존 /summary는 같은 summaryStatus를 반환한다.
 
 ### FE 합의가 필요한 항목
 
 - modelName과 기존 의심 enum을 그대로 사용한다. model 또는 SUSPECTED로 API 이름을 바꾸려면 별도 계약이 필요하다.
 - aiRiskLevel 등급·색상·경고 수준 매핑은 미확정이다. 기존 값을 임의로 SAFE/CAUTION/DANGER로 변환하지 않는다.
 - null 점수는 미제공, [] 근거는 추가 근거 없음으로 표시하며 안전을 의미하지 않는다.
-- guides는 GET 전용 추가 필드다. POST 후 GET으로 상세·대응 안내를 받고 요약 상태는 /summary로 조회한다.
+- guides는 GET 전용 추가 필드다. POST 후 상세 GET으로 상세·대응 안내와 요약 상태를 함께 조회한다.
 - 고령층 대상 문구의 최종 UX 검토와 표시 순서는 FE/기획에서 확인한다.
 
 ## 사진 후보 선택 후 분석 (Issue #23)
