@@ -91,6 +91,7 @@ model AnalysisModelResult {
   analysisId    String              @db.Uuid
   analysis      Analysis            @relation(fields: [analysisId], references: [id], onDelete: Cascade)
   kind          ImageModelKind
+  recheck       Json?               @db.JsonB
   status        ImageModelStatus
   displayScore  Int?
   decision      ImageModelDecision?

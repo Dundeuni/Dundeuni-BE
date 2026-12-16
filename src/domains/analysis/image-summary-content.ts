@@ -1,3 +1,4 @@
+import { effectiveModel } from './image-recheck';
 import type { AnalysisSummaryFieldsDto } from './analysis-summary.dto';
 import { Analysis, AnalysisModelResult } from '@prisma/client';
 import { calculateOverallResult } from './image-analysis-policy';
@@ -73,7 +74,7 @@ function verifiedEvidence(row: AnalysisModelResult): EvidenceCode | null {
   const names =
     kind === 'GENERATION'
       ? ['CuRe 생성 탐지']
-      : ['FUSED 변조 탐지', 'TruFor 변조 탐지'];
+      : ['FUSED 변조 탐지', 'TruFor 변조 탐지', 'STRIDE 변조 탐지'];
   const suffix = decision.endsWith('SUSPECTED')
     ? ' 점수가 임시 의심 기준 이상입니다.'
     : ' 점수에서 뚜렷한 신호를 확인하지 못했습니다.';
@@ -92,7 +93,14 @@ function verifiedEvidence(row: AnalysisModelResult): EvidenceCode | null {
 
 export function summaryInput(rows: AnalysisModelResult[]) {
   const model = (kind: AnalysisModelResult['kind']) => {
-    const row = rows.find((result) => result.kind === kind);
+    const primary = rows.find((result) => result.kind === kind);
+    const row =
+      primary &&
+      effectiveModel(
+        kind === 'GENERATION' ? 'generation' : 'manipulation',
+        primary,
+        primary.recheck,
+      );
     return row
       ? {
           status: row.status,
@@ -269,7 +277,8 @@ export function summaryResponseSchema(input: SummaryInput) {
 
 // The detail GET and the legacy summary GET expose the same stored snapshot.
 export function publicSummary(row: Analysis): AnalysisSummaryFieldsDto {
-  const summaryStatus = row.type === 'IMAGE' ? row.summaryStatus ?? null : null;
+  const summaryStatus =
+    row.type === 'IMAGE' ? (row.summaryStatus ?? null) : null;
   const completed = summaryStatus === 'COMPLETED';
   const detail = completed ? parseSummaryDetail(row.summaryDetail) : null;
   return {

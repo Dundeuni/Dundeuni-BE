@@ -3,6 +3,7 @@ import {
   calculateOverallResult,
   pilotDecision,
   pilotDisplayScore,
+  STRIDE_VERSION,
 } from './image-analysis-policy';
 import { validateLocalization } from './image-localization.validator';
 import {
@@ -201,16 +202,21 @@ export function validateAiImageResponseV02(
       'localization',
     ]);
     if (
-      !['SUCCEEDED', 'FAILED'].includes(String(item.status)) ||
+      (item.status !== 'SUCCEEDED' && item.status !== 'FAILED') ||
       (item.modelName !== undefined &&
         (kind === 'generation'
           ? item.modelName !== 'CuRe'
-          : item.modelName !== 'TruFor' && item.modelName !== 'FUSED')) ||
+          : item.modelName !== 'TruFor' &&
+            item.modelName !== 'FUSED' &&
+            item.modelName !== 'STRIDE')) ||
       'map' in item ||
       'conf' in item ||
       'imgsize' in item ||
       typeof item.modelVersion !== 'string' ||
       !item.modelVersion.trim() ||
+      (item.modelName === 'STRIDE' && item.modelVersion !== STRIDE_VERSION) ||
+      (item.modelVersion.startsWith('STRIDE-') &&
+        item.modelName !== 'STRIDE') ||
       (item.modelName === 'FUSED' &&
         !item.modelVersion.startsWith('FUSED-20-80-')) ||
       typeof item.policyVersion !== 'string' ||

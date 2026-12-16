@@ -224,7 +224,12 @@ export class PhotoSelectionService implements OnModuleDestroy {
       result: null,
     };
   }
-  async select(owner: string, id: string, elementId: string) {
+  async select(
+    owner: string,
+    id: string,
+    elementId: string,
+    startedAt = Date.now(),
+  ) {
     const u = this.get(owner, id);
     if (u.busy) throw new ApiError(409, 'COMMON409', '분석이 진행 중입니다.');
     const candidate =
@@ -261,6 +266,7 @@ export class PhotoSelectionService implements OnModuleDestroy {
           coordinateSpace: 'NORMALIZED_IMAGE',
           preprocessingVersion: PHOTO_DETECTOR_VERSION,
         },
+        startedAt,
       );
       this.remove(id);
       return result;

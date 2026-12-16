@@ -1019,3 +1019,13 @@ HTTP 모드에서만 TEXT Idempotency-Key를 지원한다. 완료 응답 재사�
 PENDING이면 요약 영역만 로딩 상태로 표시합니다. FAILED나 null이면 AI 상세를 계속 표시하고 요약 영역을 생략할 수 있습니다. 기존 COMPLETED는 기존 summary를 표시하며 빈 목록과 null인 조언 영역을 생략합니다. 조회 시 Gemini를 다시 호출하지 않습니다.
 
 신규 FE는 상세 GET 하나만 사용하며 PENDING이면 같은 GET을 재조회합니다. IMAGE 이외에는 요약 상태 및 문자열 필드는 null, 배열은 []입니다. 기존 요약 생성·저장 및 검사 기록 조회는 변경하지 않습니다.
+
+## 이미지 재검사
+
+일반 IMAGE 업로드와 선택한 전체 파일은 IMAGE로 전달한다. BE가 실제로 추출한 사진 영역만 SCREEN_CROP으로 전달한다. 일반 업로드의 촬영 출처는 알 수 없으므로 원본 전용 기준을 추가하지 않는다. TEXT 및 OCR 요청은 기존 형식을 유지한다.
+
+- CuRe-probe-pe-core-l14-336- 계열은 원점수 0.5 이상, STRIDE-weighted-a3f991f22cf6-fb320ab4dc50-v1은 0.9994966983795166 이상을 의심으로 판정한다. 표시용 반올림 점수는 판정에 쓰지 않는다.
+- 재검사 시 AI가 CuRe → C21, STRIDE → TruFor → F203 순으로 실행한다. BE는 실제 전송 바이트의 SHA-256과 요청·분석·요소 ID, 출처를 대조한다. 다른 요청의 응답은 ANALYSIS503으로 거절한다. 각 축의 단계 순서, 버전, 점수와 임계값의 관계, 정책 해시 및 최종 판정을 검증한다.
+- 유효한 경고를 보존한다. 1차 실패는 FAILED와 null을 유지한다. 경고 없이 후속 검사가 누락되거나 검증에 실패하거나 중단되면 SUCCEEDED와 INCONCLUSIVE를 반환한다. 전체 마감 초과는 기존 ANALYSIS503으로 처리한다.
+- 두 분석 POST는 기존 생성 응답 형식을 유지한다. 생성 판정이 바뀌면 aiGenerationScore는 null이다. 분석 상세의 models, overallResult, guides와 기록 상세의 modelResults, Gemini 요약 입력이 동일한 최종 판정을 사용한다. 기록 상세에도 aiGenerationScore를 제공한다. 바뀐 축의 displayScore는 null이며 기존 설명은 제외한다. aiRiskLevel은 별도의 사기 위험도다.
+- 1차 모델 정보와 판정은 보존한다. recheck JSONB에는 검증 및 적용 상태, 출처 유형, 최종 판정, 경고 모델, 단계별 모델·버전·상태·소요 시간만 기록한다. 내부 근거는 공개 응답에 포함하지 않는다.

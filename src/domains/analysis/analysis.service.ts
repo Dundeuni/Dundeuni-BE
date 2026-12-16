@@ -1,3 +1,4 @@
+import { effectiveModel } from './image-recheck';
 import { publicSummary } from './image-summary-content';
 import { AnalysisSummaryRepository } from './analysis-summary.repository';
 import { Injectable, Logger, Optional } from '@nestjs/common';
@@ -92,7 +93,9 @@ export class AnalysisService {
     file: Express.Multer.File | undefined,
     idempotencyKey?: string,
     photoSelection?: PhotoSelectionMetadata,
+    startedAt = Date.now(),
   ) {
+    const recheck = this.config.get('DUNDEUNI_RECHECK') === '1';
     try {
       if (
         idempotencyKey !== undefined &&
@@ -196,15 +199,24 @@ export class AnalysisService {
           analysisId: analysis.id,
           elementId: photoSelection?.elementId ?? randomUUID(),
           requestId: randomUUID(),
-          sourceType: 'IMAGE',
+          sourceType:
+            photoSelection?.selectionType === 'PHOTO_REGION'
+              ? 'SCREEN_CROP'
+              : 'IMAGE',
+          recheck,
           models: 'ALL',
-          deadlineAt: new Date(Date.now() + timeoutMs).toISOString(),
+          deadlineAt: new Date(
+            recheck
+              ? startedAt + Math.min(9000, timeoutMs)
+              : Date.now() + timeoutMs,
+          ).toISOString(),
         });
         if ('format' in result) {
           analysis = await this.repository.completeV1(
             analysis.id,
             result.models,
             result.completedAt,
+            result.reviews,
           );
           await this.summaries?.enqueueSafely(analysis.id);
           if (result.models.status === 'FAILED') {
@@ -302,9 +314,14 @@ export class AnalysisService {
     };
   }
   private publicModel(
-    model: AnalysisModelResult | undefined,
+    row: AnalysisModelResult | undefined,
   ): ImageModelPublicResultDto | null {
-    if (!model) return null;
+    if (!row) return null;
+    const model = effectiveModel(
+      row.kind === 'GENERATION' ? 'generation' : 'manipulation',
+      row,
+      row.recheck,
+    );
     return {
       modelName: model.modelName,
       modelVersion: model.modelVersion,

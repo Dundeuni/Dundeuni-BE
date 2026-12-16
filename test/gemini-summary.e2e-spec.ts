@@ -19,6 +19,7 @@ const model = (
 ): AnalysisModelResult => ({
   id: 'private-id',
   analysisId: 'private-analysis',
+  recheck: null,
   kind,
   decision,
   status,

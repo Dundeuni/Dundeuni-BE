@@ -9,6 +9,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { effectiveModel } from './image-recheck';
 import { RequestUserGuard } from '../../common/auth/request-user.guard';
 import { AuthenticatedRequest } from '../../common/auth/access-token.guard';
 import { ApiError, ApiErrorFilter } from '../../common/http/api-error';
@@ -76,9 +77,11 @@ export class HistoryController {
         textPreview: true,
         textResult: true,
         photoSelection: true,
+        aiGenerationScore: true,
         modelResults: {
           select: {
             kind: true,
+            recheck: true,
             modelName: true,
             modelVersion: true,
             policyVersion: true,
@@ -111,7 +114,16 @@ export class HistoryController {
       isSuccess: true,
       code: 'HISTORY200',
       message: '분석 기록 조회에 성공했습니다.',
-      result: row,
+      result: {
+        ...row,
+        modelResults: row.modelResults.map(({ recheck, ...model }) =>
+          effectiveModel(
+            model.kind === 'GENERATION' ? 'generation' : 'manipulation',
+            model,
+            recheck,
+          ),
+        ),
+      },
     };
   }
 }
