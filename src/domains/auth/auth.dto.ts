@@ -1,6 +1,7 @@
 import { Transform } from 'class-transformer';
 import { IsEmail, IsString, Length, Matches, MaxLength } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
+import { NewPassword } from './new-password.decorator';
 
 export class LoginDto {
   @ApiProperty({ example: 'tester@example.com', maxLength: 254 })
@@ -11,13 +12,25 @@ export class LoginDto {
   @MaxLength(254)
   email!: string;
 
-  @ApiProperty({ minLength: 10, maxLength: 128, writeOnly: true })
+  @ApiProperty({ minLength: 8, maxLength: 128, writeOnly: true })
   @IsString()
-  @Length(10, 128)
+  @Length(8, 128)
   password!: string;
 }
 
 export class SignupDto extends LoginDto {
+  @NewPassword()
+  declare password: string;
+
+  @ApiProperty({
+    description: '이메일 인증번호 확인 후 받은 일회용 토큰',
+    pattern: '^[a-f0-9]{64}$',
+    writeOnly: true,
+  })
+  @IsString()
+  @Matches(/^[a-f0-9]{64}$/)
+  emailVerificationToken!: string;
+
   @ApiProperty({ example: '든든이', minLength: 2, maxLength: 30 })
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim() : value,

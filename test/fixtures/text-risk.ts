@@ -1,3 +1,4 @@
+import { emailProof } from './email-proof';
 import { JwtService } from '@nestjs/jwt';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
@@ -65,11 +66,14 @@ export function textTestAuthorization() {
   );
 }
 export async function signupTextTester(app: INestApplication) {
+  const email = randomUUID() + '@example.com';
+  const emailVerificationToken = await emailProof(app, email);
   const response = await request(app.getHttpServer())
     .post('/api/auth/signup')
     .send({
-      email: randomUUID() + '@example.com',
-      password: randomUUID(),
+      email,
+      emailVerificationToken,
+      password: 'Qa1!' + randomUUID().slice(0, 12),
       nickname: '문자검증',
     })
     .expect(201);

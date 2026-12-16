@@ -258,3 +258,23 @@ model AuthSession {
   @@index([userId, expiresAt])
   @@map("auth_sessions")
 }
+
+enum EmailVerificationPurpose {
+  SIGNUP
+  PASSWORD_RESET
+}
+
+model EmailVerification {
+  email          String   @id @db.VarChar(254)
+  purpose        EmailVerificationPurpose @default(SIGNUP)
+  codeHash       String   @db.Char(64)
+  expiresAt      DateTime
+  sentAt         DateTime
+  attempts       Int      @default(0)
+  proofHash      String?  @db.Char(64)
+  proofExpiresAt DateTime?
+  sendCount      Int      @default(1)
+  windowEndsAt   DateTime
+
+  @@map("email_verifications")
+}

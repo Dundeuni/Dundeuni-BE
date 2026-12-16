@@ -1,3 +1,4 @@
+/** @jest-environment ./test/live-node-environment.cjs */
 import { signupTextTester, textTestSecret } from './fixtures/text-risk';
 import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
