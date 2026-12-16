@@ -25,6 +25,11 @@ export class AnalysisHistoryQueryDto {
 }
 
 export class AnalysisHistoryItemDto {
+  @ApiPropertyOptional({ description: '본인 인증이 필요한 WebP 이미지 경로' })
+  imagePath?: string;
+  @ApiPropertyOptional({ description: '본인 인증이 필요한 WebP 썸네일 경로' })
+  thumbnailPath?: string;
+
   @ApiProperty({ format: 'uuid' }) analysisId!: string;
   @ApiProperty({ enum: AnalysisType }) type!: AnalysisType;
   @ApiProperty({

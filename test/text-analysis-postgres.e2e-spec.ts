@@ -30,6 +30,7 @@ dbDescribe('#13 actual PostgreSQL verification (isolated test DB only)', () => {
     request(app.getHttpServer())
       .post('/api/analysis')
       .set('Authorization', tester.authorization)
+      .set('X-History-Consent', 'history-v1')
       .send({ type: 'TEXT', text });
   beforeAll(async () => {
     const url = new URL(process.env.TEXT13_DB_URL!);

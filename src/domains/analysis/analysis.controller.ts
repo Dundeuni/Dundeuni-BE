@@ -1,3 +1,4 @@
+import { HistoryConsent, retainMaterial } from './history-material';
 import { AuthRequest, AuthSessionGuard } from '../auth/auth-session.guard';
 import { AnalysisSummaryRepository } from './analysis-summary.repository';
 import { analysisRequestBody } from './analysis.swagger';
@@ -6,6 +7,7 @@ import { ApiBearerAuth } from '@nestjs/swagger';
 import {
   Body,
   Get,
+  Header,
   Param,
   ParseUUIDPipe,
   Req,
@@ -64,6 +66,7 @@ export class AnalysisController {
   ) {}
 
   @Get(':analysisId')
+  @Header('Cache-Control', 'private, no-store')
   @ApiOperation({
     summary: '이미지 분석 결과 상세 조회',
     description:
@@ -85,6 +88,7 @@ export class AnalysisController {
   }
 
   @Get(':analysisId/summary')
+  @Header('Cache-Control', 'private, no-store')
   @ApiOperation({
     summary: '이미지 분석 비동기 요약 조회 (하위 호환)',
     deprecated: true,
@@ -107,12 +111,13 @@ export class AnalysisController {
   }
 
   @Post()
+  @HistoryConsent()
   @HttpCode(202)
   @UseInterceptors(UploadedImageCleanupInterceptor, FileInterceptor('file'))
   @ApiOperation({
     summary: '이미지 또는 텍스트 분석 요청 생성',
     description:
-      'IMAGE·TEXT·OCR은 모든 환경에서 Bearer JWT 및 활성 DB 세션이 필요합니다. IMAGE는 기존 multipart/form-data이며 부분 실패 202, 전체 실패/타임아웃 503입니다. TEXT 직접 입력은 application/json, 화면·업로드 이미지의 전체 또는 선택 영역 문자 검사는 multipart/form-data의 type=TEXT, sourceType=SCREEN_CROP, file입니다. Gemini가 문자만 추출하고 텍스트 AI가 피싱 위험을 판단합니다. IMAGE 모드에서는 OCR을 실행하지 않습니다. JSON TEXT는 sourceType=DIRECT 또는 생략을 지원합니다. 기본 모드는 AI 호출 없이 QUEUED/202이며 TEXT_AI_PROVIDER=http일 때 동기 AI 처리 후 202를 유지합니다. TEXT는 trim 후 5~3,000자, 미리보기 최대 200자만 보관하며 생성 후 30일 만료입니다. 원문은 저장하지 않습니다. URL은 미지원입니다.',
+      'IMAGE·TEXT·OCR은 모든 환경에서 Bearer JWT 및 활성 DB 세션이 필요합니다. IMAGE는 기존 multipart/form-data이며 부분 실패 202, 전체 실패/타임아웃 503입니다. TEXT 직접 입력은 application/json, 화면·업로드 이미지의 전체 또는 선택 영역 문자 검사는 multipart/form-data의 type=TEXT, sourceType=SCREEN_CROP, file입니다. Gemini가 문자만 추출하고 텍스트 AI가 피싱 위험을 판단합니다. IMAGE 모드에서는 OCR을 실행하지 않습니다. JSON TEXT는 sourceType=DIRECT 또는 생략을 지원합니다. 기본 모드는 AI 호출 없이 QUEUED/202이며 TEXT_AI_PROVIDER=http일 때 동기 AI 처리 후 202를 유지합니다. TEXT는 trim 후 5~3,000자, 보관 동의 시 마스킹된 본문과 200자 이내 미리보기를 보관하며 생성 후 30일 만료입니다. URL은 미지원입니다.',
   })
   @ApiConsumes('multipart/form-data', 'application/json')
   @ApiHeader({
@@ -147,7 +152,8 @@ export class AnalysisController {
               enum: ['QUEUED', 'ANALYZING', 'COMPLETED', 'FAILED'],
             },
             aiGenerationScore: {
-              description: '생성 축의 최종 표시 점수. 재검사가 적용되면 검증된 C21 점수를 사용합니다.',
+              description:
+                '생성 축의 최종 표시 점수. 재검사가 적용되면 검증된 C21 점수를 사용합니다.',
               type: 'number',
               minimum: 0,
               maximum: 100,
@@ -245,7 +251,7 @@ export class AnalysisController {
               type: 'string',
               maxLength: 200,
               description:
-                'TEXT 응답의 기존 미리보기. 캡처는 빈 문자열이며 OCR 원문 미포함',
+                '보관 동의 시 마스킹된 입력 또는 OCR의 앞 200자. 미동의 시 빈 문자열',
             },
           },
         },
@@ -307,6 +313,7 @@ export class AnalysisController {
           request.user.id,
           file,
           idempotencyKey,
+          retainMaterial(request),
         );
       }
       // #13/#15 JSON requests without sourceType retain DIRECT semantics.
@@ -320,6 +327,7 @@ export class AnalysisController {
         request.user.id,
         body.text,
         idempotencyKey,
+        retainMaterial(request),
       );
     }
     if (body.sourceType !== undefined || body.text !== undefined)
@@ -334,6 +342,7 @@ export class AnalysisController {
       idempotencyKey,
       undefined,
       request.res?.locals.analysisStartedAt,
+      retainMaterial(request),
     );
   }
 }

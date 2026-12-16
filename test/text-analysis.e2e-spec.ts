@@ -82,6 +82,7 @@ describe('TEXT analysis JSON API with real Service/Repository and mocked Prisma 
     request(app.getHttpServer())
       .post('/api/analysis')
       .set('Authorization', textTestAuthorization())
+      .set('X-History-Consent', 'history-v1')
       .send({ type: 'TEXT', text });
 
   it('returns numbers on the QUEUED path without storing the extracted list', async () => {

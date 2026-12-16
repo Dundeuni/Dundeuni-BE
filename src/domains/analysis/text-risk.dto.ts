@@ -1,3 +1,4 @@
+import { maskHistoryText } from './history-material';
 import { TextAnalysisError } from './text-analysis.error';
 
 export interface TextRiskQuality {
@@ -144,9 +145,12 @@ export function storedTextRiskResult(
     modelName: result.modelName,
     modelVersion: result.modelVersion,
     policyVersion: result.policyVersion,
-    quality: result.quality,
-    evidence: [...result.evidence],
-    limitations: [...result.limitations],
+    quality: {
+      ...result.quality,
+      reasonCodes: result.quality.reasonCodes.map(maskHistoryText),
+    },
+    evidence: result.evidence.map(maskHistoryText),
+    limitations: result.limitations.map(maskHistoryText),
     processingMs: result.processingMs,
   };
 }

@@ -1,3 +1,4 @@
+import { HistoryConsent, retainMaterial } from './history-material';
 import { AuthRequest, AuthSessionGuard } from '../auth/auth-session.guard';
 import {
   Body,
@@ -80,6 +81,7 @@ export class PhotoSelectionController {
   }
 
   @Post(':uploadId/analyses')
+  @HistoryConsent()
   @HttpCode(202)
   @ApiOperation({
     summary: '선택한 원본 또는 사진 영역 분석',
@@ -99,6 +101,7 @@ export class PhotoSelectionController {
       id,
       body.elementId,
       request.res?.locals.analysisStartedAt,
+      retainMaterial(request),
     );
   }
 

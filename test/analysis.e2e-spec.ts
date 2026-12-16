@@ -775,6 +775,12 @@ describe('IMAGE analysis API', () => {
         in: 'header',
         required: false,
       }),
+      expect.objectContaining({
+        name: 'X-History-Consent',
+        in: 'header',
+        required: false,
+        schema: { type: 'string', enum: ['history-v1'] },
+      }),
     ]);
     const body =
       operation.requestBody as import('@nestjs/swagger').RequestBodyObject;

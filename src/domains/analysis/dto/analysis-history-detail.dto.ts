@@ -1,6 +1,10 @@
 import { PhoneHistoryDetailDto } from './phone-history-detail.dto';
 import { ImageHistorySummaryDto } from './image-history-summary.dto';
-import { ApiProperty, getSchemaPath } from '@nestjs/swagger';
+import {
+  ApiPropertyOptional,
+  ApiProperty,
+  getSchemaPath,
+} from '@nestjs/swagger';
 import { AnalysisStatus, AnalysisType } from '@prisma/client';
 
 export class AnalysisHistoryReasonDto {
@@ -8,6 +12,15 @@ export class AnalysisHistoryReasonDto {
 }
 
 export class AnalysisHistoryDetailDto {
+  @ApiPropertyOptional({ description: '본인 인증이 필요한 WebP 이미지 경로' })
+  imagePath?: string;
+  @ApiPropertyOptional({ description: '본인 인증이 필요한 WebP 썸네일 경로' })
+  thumbnailPath?: string;
+  @ApiPropertyOptional({
+    description: '보관 동의한 직접 입력 또는 OCR 마스킹 본문',
+  })
+  maskedText?: string;
+
   @ApiProperty({ format: 'uuid' }) analysisId!: string;
   @ApiProperty({ enum: AnalysisType }) type!: AnalysisType;
   @ApiProperty({ enum: AnalysisStatus }) status!: AnalysisStatus;

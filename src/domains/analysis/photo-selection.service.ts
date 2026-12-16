@@ -229,6 +229,7 @@ export class PhotoSelectionService implements OnModuleDestroy {
     id: string,
     elementId: string,
     startedAt = Date.now(),
+    retain = false,
   ) {
     const u = this.get(owner, id);
     if (u.busy) throw new ApiError(409, 'COMMON409', '분석이 진행 중입니다.');
@@ -267,6 +268,7 @@ export class PhotoSelectionService implements OnModuleDestroy {
           preprocessingVersion: PHOTO_DETECTOR_VERSION,
         },
         startedAt,
+        retain,
       );
       this.remove(id);
       return result;

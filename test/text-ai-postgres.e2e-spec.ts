@@ -91,6 +91,94 @@ dbDescribe(
       await app?.close();
       await prisma?.$disconnect();
     });
+    it.each([true, false])(
+      'retains only masked text on consent, capture=%s',
+      async (capture) => {
+        const text =
+          '문의 010-1234-5678 인증번호 876543 ' +
+          '가'.repeat(230) +
+          ' example@example.com';
+        if (capture) ocr.mockResolvedValueOnce(text);
+        transport.mockImplementationOnce(async (_, init) => {
+          const body = JSON.parse(init.body);
+          expect(body.text).toBe(text);
+          const data = textWire(body.analysisId, body.elementId);
+          data.evidence = ['연락처 010-1234-5678'];
+          data.limitations = ['인증번호 876543'];
+          return Response.json(data);
+        });
+        const req = request(app.getHttpServer())
+          .post('/api/analysis')
+          .set('Authorization', tester.authorization)
+          .set('X-History-Consent', 'history-v1');
+        const result = (
+          await (
+            capture
+              ? req
+                  .field('type', 'TEXT')
+                  .field('sourceType', 'SCREEN_CROP')
+                  .attach(
+                    'file',
+                    await sharp({
+                      create: {
+                        width: 64,
+                        height: 64,
+                        channels: 3,
+                        background: 'white',
+                      },
+                    })
+                      .png()
+                      .toBuffer(),
+                    'capture.png',
+                  )
+              : req.send({ type: 'TEXT', text })
+          ).expect(202)
+        ).body.result;
+        expect(result.extractedPhoneNumbers[0].phoneNumber).toBe('01012345678');
+        const id = result.analysisId;
+        const row = await prisma.analysis.findUniqueOrThrow({
+          where: { id },
+          include: { material: true },
+        });
+        expect(row.material).toMatchObject({
+          image: null,
+          thumbnail: null,
+          consentVersion: 'history-v1',
+        });
+        expect(row.material?.maskedText).toContain('ex***@example.com');
+        expect(row.textPreview).toHaveLength(200);
+        expect(JSON.stringify(row)).not.toMatch(
+          /010-1234-5678|876543|example@example/,
+        );
+        for (const prefix of ['analysis', 'history', 'analysis/history']) {
+          const detail = await request(app.getHttpServer())
+            .get('/api/' + prefix + '/' + id)
+            .set('Authorization', tester.authorization)
+            .expect(200);
+          expect(detail.body.result.maskedText).toBe(row.material?.maskedText);
+        }
+        expect(transport).toHaveBeenCalledTimes(1);
+        await request(app.getHttpServer())
+          .delete('/api/history/' + id)
+          .set('Authorization', tester.authorization)
+          .expect(200);
+        expect(
+          await prisma.historyMaterial.findUnique({
+            where: { analysisId: id },
+          }),
+        ).toBeNull();
+      },
+    );
+    it('does not persist direct input without consent', async () => {
+      const id = (await post('연락 010-1234-5678').expect(202)).body.result
+        .analysisId;
+      const row = await prisma.analysis.findUniqueOrThrow({
+        where: { id },
+        include: { material: true },
+      });
+      expect(row.textPreview).toBe('');
+      expect(row.material).toBeNull();
+    });
     it('persists explicit SCREEN_CROP via public POST with real PostgreSQL', async () => {
       config.set('NODE_ENV', 'production');
       const bytes = await sharp({

@@ -1,4 +1,4 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiPropertyOptional, ApiProperty } from '@nestjs/swagger';
 import { AnalysisSummaryFieldsDto } from './analysis-summary.dto';
 import {
   ImageModelsPublicResultDto,
@@ -28,6 +28,15 @@ export class AnalysisOverallResultDto implements ImageOverallResult {
   uncertainKinds!: ImageOverallResult['uncertainKinds'];
 }
 export class AnalysisResultDto extends AnalysisSummaryFieldsDto {
+  @ApiPropertyOptional({ description: '본인 인증이 필요한 WebP 이미지 경로' })
+  imagePath?: string;
+  @ApiPropertyOptional({ description: '본인 인증이 필요한 WebP 썸네일 경로' })
+  thumbnailPath?: string;
+  @ApiPropertyOptional({
+    description: '보관 동의한 직접 입력 또는 OCR 마스킹 본문',
+  })
+  maskedText?: string;
+
   @ApiProperty({ type: Object, nullable: true }) textResult!: unknown;
   @ApiProperty({ nullable: true }) textPreview!: string | null;
   @ApiProperty({

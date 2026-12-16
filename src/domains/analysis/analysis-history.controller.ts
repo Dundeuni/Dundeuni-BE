@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Param,
   ParseUUIDPipe,
   Query,
@@ -53,6 +54,7 @@ export class AnalysisHistoryController {
   constructor(private readonly service: AnalysisHistoryService) {}
 
   @Get()
+  @Header('Cache-Control', 'private, no-store')
   @ApiOperation({
     summary: '검사 기록 통합 목록',
     description:
@@ -69,6 +71,7 @@ export class AnalysisHistoryController {
   }
 
   @Get(':analysisId')
+  @Header('Cache-Control', 'private, no-store')
   @ApiOperation({
     summary: '검사 기록 상세',
     description:

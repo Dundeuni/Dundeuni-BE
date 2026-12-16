@@ -1,3 +1,5 @@
+import { AnalysisRepository } from '../src/domains/analysis/analysis.repository';
+import { AnalysisExpiryCleanupService } from '../src/domains/analysis/analysis-expiry-cleanup.service';
 import { PhotoSelectionService } from '../src/domains/analysis/photo-selection.service';
 import { BoundedPhotoUploadInterceptor } from '../src/domains/analysis/photo-upload.interceptor';
 import { AnalysisUsageService } from '../src/domains/analysis/analysis-usage.service';
@@ -341,6 +343,7 @@ dbDescribe('STRIDE and recheck PostgreSQL round trip', () => {
         await http()
           .post(path + '/' + upload.uploadId + '/analyses')
           .set('Authorization', tester.authorization)
+          .set('X-History-Consent', 'history-v1')
           .send({ elementId })
           .expect(202)
       ).body.result;
@@ -355,6 +358,15 @@ dbDescribe('STRIDE and recheck PostgreSQL round trip', () => {
       const expected = crop
         ? await sharp(png).extract(box).png().toBuffer()
         : png;
+      const material = await db.historyMaterial.findUniqueOrThrow({
+        where: { analysisId: result.analysisId },
+      });
+      expect(await sharp(material.image!).metadata()).toMatchObject({
+        format: 'webp',
+        width: crop ? 64 : 96,
+        height: crop ? 64 : 96,
+      });
+      expect(material.maskedText).toBeNull();
       const response = await analyze.mock.results[0].value;
       expect(response.analysisImage.inputSha256).toBe(
         wire({ ...ctx, file: { ...ctx.file, buffer: expected } }).analysisImage
@@ -366,6 +378,86 @@ dbDescribe('STRIDE and recheck PostgreSQL round trip', () => {
       ).toBe('위험');
     },
   );
+  it('guards WebP reads and cascades deletion, expiry and bulk removal', async () => {
+    const other = await signupTextTester(app);
+    const create = async (key = randomUUID()) =>
+      (await post(key).set('X-History-Consent', 'history-v1').expect(202)).body
+        .result.analysisId as string;
+    const material = (analysisId: string) =>
+      db.historyMaterial.findUnique({ where: { analysisId } });
+    const noConsent = (await post().expect(202)).body.result.analysisId;
+    expect(await material(noConsent)).toBeNull();
+    const key = randomUUID();
+    const id = await create(key);
+    expect(await create(key)).toBe(id);
+    await app
+      .get(AnalysisRepository)
+      .saveSummary(id, {
+        status: 'COMPLETED',
+        summary: '문의 010-1234-5678',
+        model: 'fixture',
+        summarizedAt: new Date(),
+      });
+    expect((await get('analysis/history/' + id)).detail.summary).toBe(
+      '문의 010-****-5678',
+    );
+    const path = '/api/history/' + id + '/image';
+    for (const route of ['history', 'analysis/history']) {
+      const list = await get(route);
+      expect(list.items).toContainEqual(
+        expect.objectContaining({
+          imagePath: path,
+          thumbnailPath: path + '?size=thumbnail',
+        }),
+      );
+      expect(await get(route + '/' + id)).toMatchObject({ imagePath: path });
+    }
+    for (const url of [path, path + '?size=thumbnail']) {
+      await http().get(url).expect(401);
+      await http()
+        .get(url)
+        .set('Authorization', other.authorization)
+        .expect(404);
+      const image = await http()
+        .get(url)
+        .set('Authorization', tester.authorization)
+        .expect('Content-Type', /image\/webp/)
+        .expect('Cache-Control', /no-store/)
+        .expect(200);
+      expect(await sharp(image.body).metadata()).toMatchObject({
+        format: 'webp',
+        width: 96,
+      });
+    }
+    expect(analyze).toHaveBeenCalledTimes(2);
+    await http()
+      .delete('/api/analysis/history/' + id)
+      .set('Authorization', tester.authorization)
+      .expect(200);
+    expect(await material(id)).toBeNull();
+    const expired = await create();
+    await db.analysis.update({
+      where: { id: expired },
+      data: { expiresAt: new Date(0) },
+    });
+    await http()
+      .get('/api/history/' + expired + '/image')
+      .set('Authorization', tester.authorization)
+      .expect(404);
+    await app.get(AnalysisExpiryCleanupService).runOnce();
+    expect(await material(expired)).toBeNull();
+    const bulk = await create();
+    await http()
+      .delete('/api/history')
+      .set('Authorization', other.authorization)
+      .expect(200);
+    expect(await material(bulk)).not.toBeNull();
+    await http()
+      .delete('/api/history')
+      .set('Authorization', tester.authorization)
+      .expect(200);
+    expect(await material(bulk)).toBeNull();
+  });
   it('retains zero and the last CLEAR score through storage and replay', async () => {
     analyze.mockImplementationOnce(async (_, ctx) => {
       const data = wire(ctx);

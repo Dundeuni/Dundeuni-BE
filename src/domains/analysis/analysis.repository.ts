@@ -1,3 +1,9 @@
+import {
+  consentVersion,
+  imageMaterial,
+  maskHistoryText,
+  previewOf,
+} from './history-material';
 import { effectiveModel, Reviews } from './image-recheck';
 import { Injectable } from '@nestjs/common';
 import {
@@ -140,7 +146,7 @@ export class AnalysisRepository {
     return this.prisma.analysis.findUniqueOrThrow({ where: { id } });
   }
 
-  completeText(id: string, result: StoredTextRiskResult) {
+  completeText(id: string, result: StoredTextRiskResult, maskedText?: string) {
     return this.prisma.analysis.update({
       where: { id, type: AnalysisType.TEXT, status: 'ANALYZING' },
       data: {
@@ -148,6 +154,10 @@ export class AnalysisRepository {
         completedAt: new Date(),
         errorCode: null,
         textResult: result as unknown as Prisma.InputJsonValue,
+        ...(maskedText !== undefined && {
+          textPreview: previewOf(maskedText),
+          material: { create: { consentVersion, maskedText } },
+        }),
       },
     });
   }
@@ -191,15 +201,22 @@ export class AnalysisRepository {
       data: { status: 'ANALYZING' },
     });
   }
-  complete(id: string, result: ImageAnalysisResult) {
+  complete(
+    id: string,
+    result: ImageAnalysisResult,
+    material?: Awaited<ReturnType<typeof imageMaterial>>,
+  ) {
     return this.prisma.analysis.update({
       where: { id, NOT: { status: 'FAILED' } },
       data: {
         status: 'COMPLETED',
+        ...(material && { material: { create: material } }),
         aiGenerationScore: result.aiGenerationScore,
         aiRiskLevel: result.aiRiskLevel,
         modelVersion: result.modelVersion,
-        reasons: result.reasons as Prisma.InputJsonValue,
+        reasons: result.reasons.map((r) => ({
+          description: maskHistoryText(r.description),
+        })) as Prisma.InputJsonValue,
         completedAt: new Date(),
       },
     });
@@ -260,9 +277,9 @@ export class AnalysisRepository {
         displayScore: value.displayScore,
         decision: value.decision,
         reasons: value.reasons.map((reason) => ({
-          description: reason.description,
+          description: maskHistoryText(reason.description),
         })) as Prisma.InputJsonValue,
-        limitations: value.limitations,
+        limitations: value.limitations.map(maskHistoryText),
         modelName: value.modelName,
         modelVersion: value.modelVersion,
         policyVersion: value.policyVersion,
@@ -284,6 +301,7 @@ export class AnalysisRepository {
     result: ImageModelsPublicResultDto,
     completedAt: Date,
     reviews?: Reviews,
+    material?: Awaited<ReturnType<typeof imageMaterial>>,
   ): Promise<Analysis> {
     const generation =
       result.generation?.status === 'SUCCEEDED'
@@ -297,6 +315,7 @@ export class AnalysisRepository {
         data: {
           status: result.status === 'FAILED' ? 'FAILED' : 'COMPLETED',
           imageResultStatus: result.status,
+          ...(material && { material: { create: material } }),
           errorCode: result.status === 'FAILED' ? 'ANALYSIS503' : null,
           completedAt,
           // 미요청 generation은 기존 레거시 생성 결과도 덮어쓰지 않는다.
@@ -306,7 +325,9 @@ export class AnalysisRepository {
                 aiGenerationScore: generation?.displayScore ?? null,
                 aiRiskLevel: null,
                 reasons: generation
-                  ? (generation.reasons as Prisma.InputJsonValue)
+                  ? (generation.reasons.map((r) => ({
+                      description: maskHistoryText(r.description),
+                    })) as Prisma.InputJsonValue)
                   : Prisma.DbNull,
                 modelVersion: generation?.modelVersion ?? null,
               }),
@@ -319,7 +340,10 @@ export class AnalysisRepository {
   findWithModelResults(id: string) {
     return this.prisma.analysis.findUnique({
       where: { id },
-      include: { modelResults: true },
+      include: {
+        modelResults: true,
+        material: { select: { maskedText: true } },
+      },
     });
   }
 
@@ -348,7 +372,8 @@ export class AnalysisRepository {
       data: {
         summaryStatus: value.status,
         summaryDetail: Prisma.DbNull,
-        summary: value.status === 'COMPLETED' ? value.summary : null,
+        summary:
+          value.status === 'COMPLETED' ? maskHistoryText(value.summary) : null,
         summaryModel: value.status === 'COMPLETED' ? value.model : null,
         summarizedAt: value.status === 'COMPLETED' ? value.summarizedAt : null,
       },

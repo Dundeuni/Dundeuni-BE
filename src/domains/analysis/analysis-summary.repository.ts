@@ -1,3 +1,4 @@
+import { maskHistoryText } from './history-material';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -152,7 +153,7 @@ export class AnalysisSummaryRepository {
               }
             : {
                 summaryStatus: 'COMPLETED',
-                summary: output.summary,
+                summary: maskHistoryText(output.summary),
                 summaryDetail: detail ? { ...detail } : Prisma.DbNull,
                 summaryModel: output.model,
                 summarizedAt: new Date(),

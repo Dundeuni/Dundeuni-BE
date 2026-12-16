@@ -1,3 +1,4 @@
+import { materialFields, previewOf } from './history-material';
 import { ImageHistorySummaryService } from './image-history-summary.service';
 import { effectiveModel } from './image-recheck';
 import { PhoneHistoryService } from './phone-history.service';
@@ -40,11 +41,14 @@ export class AnalysisHistoryService {
             : null;
         return {
           analysisId: row.id,
+          ...materialFields(row),
           type: row.type,
           targetSummary: this.imageSummaries.supports(row.type)
             ? this.imageSummaries.project(row).summary
             : row.type === 'TEXT'
-              ? (row.textPreview?.slice(0, 200) ?? null)
+              ? row.textPreview == null
+                ? null
+                : previewOf(row.textPreview)
               : (phone?.maskedPhoneNumber ?? null),
           status: row.status,
           aiRiskLevel:
@@ -93,6 +97,7 @@ export class AnalysisHistoryService {
       row.type === 'PHONE' ? this.phoneHistory.project(row.phoneResult) : null;
     return {
       analysisId: row.id,
+      ...materialFields(row),
       type: row.type,
       status: row.status,
       aiGenerationScore: row.type === 'PHONE' ? null : row.aiGenerationScore,
@@ -153,7 +158,7 @@ export class AnalysisHistoryService {
         ? data.riskScore
         : null;
     return {
-      textPreview: row.textPreview?.slice(0, 200) ?? null,
+      textPreview: row.textPreview == null ? null : previewOf(row.textPreview),
       decision,
       riskScore,
       scoreMeaning:

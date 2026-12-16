@@ -1,3 +1,4 @@
+import { maskHistoryText } from './history-material';
 import { bindAnalysis, traceAnalysis, traceFailure } from './analysis-trace';
 import { GeminiOcrClient } from './gemini-ocr.client';
 import { Inject, Injectable, Logger } from '@nestjs/common';
@@ -30,18 +31,24 @@ export class TextAiWorkflowService {
     private readonly ocr: GeminiOcrClient,
   ) {}
 
-  create(userId: string, text: string, key?: string) {
-    return this.execute(userId, { text }, key);
+  create(userId: string, text: string, key?: string, retain = false) {
+    return this.execute(userId, { text }, key, retain);
   }
 
-  createCapture(userId: string, file: Express.Multer.File, key?: string) {
-    return this.execute(userId, { file }, key);
+  createCapture(
+    userId: string,
+    file: Express.Multer.File,
+    key?: string,
+    retain = false,
+  ) {
+    return this.execute(userId, { file }, key, retain);
   }
 
   private async execute(
     userId: string,
     input: { text: string } | { file: Express.Multer.File },
-    key?: string,
+    key: string | undefined,
+    retain: boolean,
   ) {
     if (key !== undefined && !/^[\x21-\x7e]{1,128}$/.test(key))
       throw new ApiError(
@@ -58,9 +65,8 @@ export class TextAiWorkflowService {
             .update('\0')
             .update(input.file.buffer)
             .digest('hex');
-    // OCR text and screenshot bytes are never persisted, including previews.
-    const textPreview =
-      'text' in input ? Array.from(input.text).slice(0, 200).join('') : '';
+    // No input in transient/failed rows. Commit only the masked result on success.
+    const textPreview = '';
     const sourceType =
       'text' in input ? ('TEXT' as const) : ('SCREEN_CROP' as const);
     const directNumbers =
@@ -230,13 +236,13 @@ export class TextAiWorkflowService {
       if (sourceType === 'SCREEN_CROP') {
         result.sourceType = sourceType;
         result.quality.ocrUsed = true;
-        // A classifier may echo the transcription inside an explanation.
-        const withoutEcho = (values: string[]) =>
-          values.filter((value) => !value.includes(text.trim()));
-        result.evidence = withoutEcho(result.evidence);
-        result.limitations = withoutEcho(result.limitations);
-        result.quality.reasonCodes = withoutEcho(result.quality.reasonCodes);
       }
+      // A classifier may echo the transcription inside an explanation.
+      const withoutEcho = (values: string[]) =>
+        values.filter((value) => !value.includes(text.trim()));
+      result.evidence = withoutEcho(result.evidence);
+      result.limitations = withoutEcho(result.limitations);
+      result.quality.reasonCodes = withoutEcho(result.quality.reasonCodes);
       const extractedPhoneNumbers =
         sourceType === 'SCREEN_CROP' && !result.quality.poorOcrConfidence
           ? extractPhoneNumbers(text, 'OCR')
@@ -244,6 +250,7 @@ export class TextAiWorkflowService {
       const saved = await this.repository.completeText(
         analysis.id,
         storedTextRiskResult(result),
+        ...(retain ? [maskHistoryText(text)] : []),
       );
       traceAnalysis('TEXT_DB_SAVED', { state: saved.status });
       this.logger.log({

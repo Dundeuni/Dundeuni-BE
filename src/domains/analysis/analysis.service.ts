@@ -1,3 +1,9 @@
+import {
+  imageMaterial,
+  maskHistoryText,
+  previewOf,
+  materialFields,
+} from './history-material';
 import { bindAnalysis, traceAnalysis, traceFailure } from './analysis-trace';
 import { effectiveModel } from './image-recheck';
 import { publicSummary } from './image-summary-content';
@@ -44,7 +50,12 @@ export class AnalysisService {
     @Optional() private readonly textAi?: TextAiWorkflowService,
   ) {}
 
-  async createText(userId: string, input: unknown, key?: string) {
+  async createText(
+    userId: string,
+    input: unknown,
+    key?: string,
+    retain = false,
+  ) {
     const text = normalizeTextInput(input);
     if (this.config.get<string>('TEXT_AI_PROVIDER') === 'http') {
       if (!this.textAi)
@@ -53,7 +64,7 @@ export class AnalysisService {
           'ANALYSIS503',
           'TEXT AI Provider가 연결되지 않았습니다.',
         );
-      return this.textAi.create(userId, text, key);
+      return this.textAi.create(userId, text, key, retain);
     }
     if (key !== undefined)
       throw new ApiError(
@@ -65,7 +76,7 @@ export class AnalysisService {
       .update('TEXT\0')
       .update(text)
       .digest('hex');
-    const textPreview = Array.from(text).slice(0, 200).join('');
+    const textPreview = retain ? previewOf(maskHistoryText(text)) : '';
     try {
       const analysis = await this.repository.createText(
         userId,
@@ -98,6 +109,7 @@ export class AnalysisService {
     idempotencyKey?: string,
     photoSelection?: PhotoSelectionMetadata,
     startedAt = Date.now(),
+    retain = false,
   ) {
     const recheck = this.config.get('DUNDEUNI_RECHECK') === '1';
     try {
@@ -256,6 +268,9 @@ export class AnalysisService {
             result.models,
             result.completedAt,
             result.reviews,
+            ...(retain && result.models.status !== 'FAILED'
+              ? [await imageMaterial(file.buffer)]
+              : []),
           );
           traceAnalysis('IMAGE_DB_SAVED', { state: analysis.status });
           await this.summaries?.enqueueSafely(analysis.id);
@@ -268,7 +283,11 @@ export class AnalysisService {
             );
           }
         } else {
-          analysis = await this.repository.complete(analysis.id, result);
+          analysis = await this.repository.complete(
+            analysis.id,
+            result,
+            ...(retain ? [await imageMaterial(file.buffer)] : []),
+          );
         }
         return this.response(analysis);
       } catch (error) {
@@ -335,6 +354,7 @@ export class AnalysisService {
       message: '분석 결과 조회에 성공했습니다.',
       result: {
         ...this.response(row).result,
+        ...materialFields(row),
         textResult: row.textResult ?? null,
         textPreview: row.textPreview ?? null,
         photoSelection: row.photoSelection ?? null,
@@ -390,7 +410,12 @@ export class AnalysisService {
     };
   }
 
-  async createCapture(userId: string, file: Express.Multer.File, key?: string) {
+  async createCapture(
+    userId: string,
+    file: Express.Multer.File,
+    key?: string,
+    retain = false,
+  ) {
     try {
       if (file.buffer.length > 10 * 1024 * 1024)
         throw new ApiError(
@@ -408,7 +433,7 @@ export class AnalysisService {
           'ANALYSIS503',
           'OCR 분석 Provider가 연결되지 않았습니다.',
         );
-      return await this.textAi.createCapture(userId, file, key);
+      return await this.textAi.createCapture(userId, file, key, retain);
     } finally {
       file.buffer.fill(0);
     }

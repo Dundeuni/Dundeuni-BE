@@ -19,6 +19,7 @@ const phoneSelect = {
   analyzedAt: true,
 } satisfies Prisma.PhoneAnalysisResultSelect;
 const listSelect = {
+  material: { select: { analysisId: true } },
   ...summarySelect,
   textPreview: true,
   phoneResult: { select: { phoneNumber: true, riskLevel: true } },
@@ -29,6 +30,7 @@ const listSelect = {
   createdAt: true,
 } satisfies Prisma.AnalysisSelect;
 const historySelect = {
+  material: { select: { maskedText: true } },
   ...summarySelect,
   textPreview: true,
   phoneResult: { select: phoneSelect },

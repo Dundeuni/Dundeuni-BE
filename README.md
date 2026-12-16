@@ -77,6 +77,10 @@ P0은 회원가입·로그인, 사용자 프로필, 이미지·텍스트·URL �
 
 전화번호·QR 검사, 가족 연결·공유, FCM 알림과 퀴즈는 P1이며, 영상·통화 분석은 후속 확장 범위입니다.
 
+### 검사 자료 보관
+
+[마이그레이션 및 FE 연동 안내](docs/api/history-material.md)를 참고하세요. 새 검사 자료는 요청별 동의가 있을 때만 저장합니다. 사진은 선택한 입력의 WebP 축소본을, 문자는 마스킹된 본문을 보관합니다.
+
 ### Analysis POST: TEXT와 문자 캡처
 
 직접 입력은 application/json의 `{"type":"TEXT","sourceType":"DIRECT","text":"분석할 메시지"}`로 요청합니다. 기존 JSON의 sourceType 생략은 DIRECT로 유지합니다. 문자 캡처는 multipart/form-data의 `type=TEXT`, `sourceType=SCREEN_CROP`, `file`로 전송하세요. 일반 이미지 생성·변조 분석은 sourceType 없이 `type=IMAGE`, `file`로 요청합니다.

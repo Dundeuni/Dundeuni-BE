@@ -1,9 +1,12 @@
+import { materialFields } from './history-material';
 import { AuthRequest, AuthSessionGuard } from '../auth/auth-session.guard';
 import { maskPhone, redactPhoneText } from './phone-privacy.policy';
 import {
   Controller,
   Delete,
   Get,
+  Header,
+  StreamableFile,
   Param,
   ParseUUIDPipe,
   Query,
@@ -11,7 +14,14 @@ import {
   UseFilters,
   UseGuards,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiTags,
+  ApiProduces,
+  ApiQuery,
+  ApiOkResponse,
+} from '@nestjs/swagger';
 import { effectiveModel } from './image-recheck';
 import { ApiError, ApiErrorFilter } from '../../common/http/api-error';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -25,6 +35,7 @@ export class HistoryController {
   constructor(private readonly prisma: PrismaService) {}
 
   @Get()
+  @Header('Cache-Control', 'private, no-store')
   @ApiOperation({ summary: '이미지·텍스트·전화번호 분석 기록 목록 (최신순)' })
   async list(@Req() request: AuthRequest, @Query('limit') limit?: string) {
     const take = limit === undefined ? 20 : Number(limit);
@@ -43,6 +54,7 @@ export class HistoryController {
         expiresAt: true,
         textPreview: true,
         errorCode: true,
+        material: { select: { analysisId: true } },
         phoneResult: { select: { phoneNumber: true, riskLevel: true } },
       },
     });
@@ -51,7 +63,7 @@ export class HistoryController {
       code: 'HISTORY200',
       message: '분석 기록 조회에 성공했습니다.',
       result: {
-        items: items.map((item) =>
+        items: items.map(({ material, ...item }) =>
           item.phoneResult
             ? {
                 ...item,
@@ -60,13 +72,54 @@ export class HistoryController {
                   phoneNumber: maskPhone(item.phoneResult.phoneNumber),
                 },
               }
-            : item,
+            : { ...item, ...materialFields({ ...item, material }) },
         ),
       },
     };
   }
 
+  @Get(':analysisId/image')
+  @ApiOperation({ summary: '본인의 미만료 검사 이미지 또는 썸네일' })
+  @ApiProduces('image/webp')
+  @ApiOkResponse({ schema: { type: 'string', format: 'binary' } })
+  @ApiQuery({ name: 'size', required: false, enum: ['detail', 'thumbnail'] })
+  @Header('Cache-Control', 'private, no-store')
+  @Header('X-Content-Type-Options', 'nosniff')
+  async image(
+    @Req() request: AuthRequest,
+    @Param('analysisId', new ParseUUIDPipe()) id: string,
+    @Query('size') size = 'detail',
+  ) {
+    if (size !== 'thumbnail' && size !== 'detail')
+      throw new ApiError(
+        400,
+        'COMMON400',
+        '올바른 이미지 크기를 선택해 주세요.',
+      );
+    const thumbnail = size === 'thumbnail';
+    const row = await this.prisma.historyMaterial.findFirst({
+      where: {
+        analysisId: id,
+        analysis: {
+          userId: request.user.id,
+          type: 'IMAGE',
+          status: 'COMPLETED',
+          expiresAt: { gt: new Date() },
+        },
+      },
+      select: { thumbnail, image: !thumbnail },
+    });
+    const bytes = thumbnail ? row?.thumbnail : row?.image;
+    if (!bytes)
+      throw new ApiError(404, 'COMMON404', '검사 이미지를 찾을 수 없습니다.');
+    return new StreamableFile(bytes, {
+      type: 'image/webp',
+      length: bytes.byteLength,
+    });
+  }
+
   @Get(':analysisId')
+  @Header('Cache-Control', 'private, no-store')
   @ApiOperation({
     summary: '분석 기록 상세: 텍스트 결과·전화번호 결과·이미지 모델 결과',
   })
@@ -87,6 +140,7 @@ export class HistoryController {
         textPreview: true,
         textResult: true,
         photoSelection: true,
+        material: { select: { maskedText: true } },
         aiGenerationScore: true,
         modelResults: {
           select: {
@@ -120,12 +174,14 @@ export class HistoryController {
     });
     if (!row)
       throw new ApiError(404, 'COMMON404', '분석 기록을 찾을 수 없습니다.');
+    const { material, ...fields } = row;
     return {
       isSuccess: true,
       code: 'HISTORY200',
       message: '분석 기록 조회에 성공했습니다.',
       result: {
-        ...row,
+        ...fields,
+        ...materialFields({ ...fields, material }),
         phoneResult: row.phoneResult
           ? {
               provider: row.phoneResult.provider,

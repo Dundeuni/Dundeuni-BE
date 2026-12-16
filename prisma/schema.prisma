@@ -71,6 +71,7 @@ model Analysis {
   completedAt       DateTime?
   expiresAt         DateTime
 
+  material          HistoryMaterial?
   imageResultStatus ImageResultStatus?
   phoneResult       PhoneAnalysisResult?
   modelResults      AnalysisModelResult[]
@@ -305,4 +306,17 @@ model PhoneDailyUsage {
   count Int
   @@id([userId, day])
   @@map("phone_daily_usage")
+}
+
+
+model HistoryMaterial {
+  analysisId     String   @id @db.Uuid
+  analysis       Analysis @relation(fields: [analysisId], references: [id], onDelete: Cascade)
+  consentVersion String
+  createdAt      DateTime @default(now())
+  maskedText     String?
+  image          Bytes?
+  thumbnail      Bytes?
+
+  @@map("history_materials")
 }
