@@ -18,9 +18,33 @@ import { familySyncCutoffs } from './family-sync';
 const sharingSelect = {
   textSharingEnabled: true,
   imageSharingEnabled: true,
+  textSharingConsentVersion: true,
+  imageSharingConsentVersion: true,
   textSharingConsentedAt: true,
   imageSharingConsentedAt: true,
 } as const;
+
+function sharingResponse(
+  member: Prisma.FamilyMemberGetPayload<{ select: typeof sharingSelect }>,
+  version: string | undefined,
+) {
+  const {
+    textSharingEnabled,
+    imageSharingEnabled,
+    textSharingConsentedAt,
+    imageSharingConsentedAt,
+  } = member;
+  return {
+    textSharingEnabled,
+    imageSharingEnabled,
+    textSharingConsentedAt,
+    imageSharingConsentedAt,
+    sharingEnabled: textSharingEnabled && imageSharingEnabled,
+    // There is no single consent event for two independent scopes.
+    consentedAt: null,
+    requiredConsentVersion: version ?? null,
+  };
+}
 
 const INVITATION_TTL = 24 * 60 * 60 * 1000;
 const ATTEMPT_WINDOW = 10 * 60 * 1000;
@@ -114,16 +138,14 @@ export class FamilyService {
         select: sharingSelect,
       });
       if (!member) throw this.memberRequired();
-      return {
-        ...member,
-        requiredConsentVersion: this.consentVersion() ?? null,
-      };
+      return sharingResponse(member, this.consentVersion());
     });
   }
 
   updateSharingSettings(
     userId: string,
     {
+      sharingEnabled,
       textSharingEnabled,
       imageSharingEnabled,
       consentVersion,
@@ -136,6 +158,18 @@ export class FamilyService {
         select: sharingSelect,
       });
       if (!member) throw this.memberRequired();
+      if (sharingEnabled !== undefined) {
+        if (
+          textSharingEnabled !== undefined ||
+          imageSharingEnabled !== undefined
+        )
+          throw new ApiError(
+            400,
+            'COMMON400',
+            '통합 설정과 유형별 설정을 함께 보낼 수 없습니다.',
+          );
+        textSharingEnabled = imageSharingEnabled = sharingEnabled;
+      }
       if (textSharingEnabled === undefined && imageSharingEnabled === undefined)
         throw new ApiError(400, 'COMMON400', '변경할 공유 유형이 필요합니다.');
 
@@ -155,6 +189,23 @@ export class FamilyService {
           );
       }
 
+      // A legacy ON can only acknowledge two active, current grants. Never restore withdrawn consent.
+      if (sharingEnabled === true) {
+        if (
+          !member.textSharingEnabled ||
+          !member.imageSharingEnabled ||
+          !member.textSharingConsentedAt ||
+          !member.imageSharingConsentedAt ||
+          member.textSharingConsentVersion !== currentVersion ||
+          member.imageSharingConsentVersion !== currentVersion
+        )
+          throw new ApiError(
+            400,
+            'COMMON400',
+            '앱을 업데이트하고 유형별로 공유에 동의해 주세요.',
+          );
+        return sharingResponse(member, currentVersion);
+      }
       const now = new Date();
       const result = await tx.familyMember.update({
         where: { userId },
@@ -174,7 +225,7 @@ export class FamilyService {
         },
         select: sharingSelect,
       });
-      return { ...result, requiredConsentVersion: currentVersion ?? null };
+      return sharingResponse(result, currentVersion);
     });
   }
 

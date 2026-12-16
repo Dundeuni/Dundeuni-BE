@@ -221,7 +221,13 @@ export class FamilyController {
     const data = this.unwrap(outcome, res);
     const { familyId, role, textSharingEnabled, imageSharingEnabled } = data;
     return familyResult(
-      { familyId, role, textSharingEnabled, imageSharingEnabled },
+      {
+        familyId,
+        role,
+        textSharingEnabled,
+        imageSharingEnabled,
+        sharingEnabled: textSharingEnabled && imageSharingEnabled,
+      },
       201,
     );
   }
@@ -238,7 +244,7 @@ export class FamilyController {
   @ApiOperation({
     summary: '내 텍스트·이미지 검사 공유 설정 변경',
     description:
-      '한 개 이상의 토글을 전달합니다. 생략한 유형은 유지하며 true 요청에는 현재 consentVersion이 필요합니다.',
+      '유형별 토글 또는 구형 sharingEnabled 중 한 형식만 전달합니다. 구형 ON으로 새 동의를 만들 수 없습니다. 생략한 유형은 유지하며 true 요청에는 현재 consentVersion이 필요합니다.',
   })
   @FamilyResponse(SharingSettingsDto)
   @FamilyErrorResponse({ status: 400, description: '현재 공유 안내 동의 필요' })

@@ -89,6 +89,13 @@ export class VerifiedInvitationDto extends FamilyCapacityDto {
 }
 
 class SharingFlagsDto {
+  @ApiProperty({
+    deprecated: true,
+    description:
+      '두 유형이 모두 ON일 때만 true. 일부 공유는 개별 필드로 확인합니다.',
+  })
+  sharingEnabled!: boolean;
+
   @ApiProperty({ default: false })
   textSharingEnabled!: boolean;
 
@@ -105,6 +112,16 @@ export class JoinedFamilyDto extends SharingFlagsDto {
 }
 
 export class UpdateSharingSettingsDto {
+  @ApiProperty({
+    required: false,
+    deprecated: true,
+    description:
+      '유형별 필드와 혼용 금지. false는 모두 철회, true는 두 유형이 이미 현재 버전으로 동의된 경우에만 유지',
+  })
+  @ValidateIf((_, value) => value !== undefined)
+  @IsBoolean()
+  sharingEnabled?: boolean;
+
   @ApiProperty({ required: false, example: true })
   @ValidateIf((_, value) => value !== undefined)
   @IsBoolean()
@@ -127,6 +144,15 @@ export class UpdateSharingSettingsDto {
 }
 
 export class SharingSettingsDto extends SharingFlagsDto {
+  @ApiProperty({
+    type: String,
+    format: 'date-time',
+    nullable: true,
+    deprecated: true,
+    description: '통합 동의 시각이 없어 항상 null',
+  })
+  consentedAt!: null;
+
   @ApiProperty({ type: String, format: 'date-time', nullable: true })
   textSharingConsentedAt!: Date | null;
 

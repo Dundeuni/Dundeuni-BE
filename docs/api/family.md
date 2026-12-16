@@ -11,7 +11,7 @@ Swagger는 `/api/docs`에서 제공한다. 모든 라우트는 `Authorization: B
 | GET | /api/family/members | 200 | 같은 가족의 구성원 ID, 역할, 가입 시각과 공유된 최신 검사 시각 배열 |
 | POST | /api/family/invitations | 201 | invitationId, code, expiresAt |
 | POST | /api/family/invitations/verify | 200 | 가족명, 현재/최대 인원, 남은 자리, expiresAt |
-| POST | /api/family/invitations/accept | 201 | familyId, role, textSharingEnabled, imageSharingEnabled |
+| POST | /api/family/invitations/accept | 201 | familyId, role, sharingEnabled, textSharingEnabled, imageSharingEnabled |
 
 확인과 수락 요청은 `{"code":"DN-8842-FAM"}`이다. 코드는 24시간 동안 1회 수락할 수 있다. 검증 성공은 코드를 소비하지 않으며, 가입 직후 공유는 OFF다. 만료·폐기·사용 및 유효하지 않은 코드는 동일한 400으로 응답한다. 이미 소속된 사용자와 정원이 찬 가족의 수락은 409다. 관리자만 발급할 수 있으며 미가입자는 대시보드와 멤버 목록에서 403을 받는다. 제한 응답은 429 및 초 단위 `Retry-After`를 제공한다.
 
@@ -33,6 +33,8 @@ P0 필드명은 현재 Swagger 기준이다. Notion 계약은 권한 문제로 �
 
 | 필드 | 타입 | 기본값 및 용도 |
 | --- | --- | --- |
+| sharingEnabled | boolean | 구형 호환용. 두 유형이 모두 ON일 때만 true |
+| consentedAt | null | 통합 동의 시각이 없으므로 항상 null |
 | textSharingEnabled | boolean | false. 텍스트 공유, PATCH 가능 |
 | imageSharingEnabled | boolean | false. 이미지 공유, PATCH 가능 |
 | textSharingConsentedAt | ISO 8601 UTC 문자열 또는 null | null. 텍스트 최초 동의 시각 |
@@ -58,6 +60,8 @@ Content-Type: application/json
   "code": "FAMILY200",
   "message": "요청이 처리되었습니다.",
   "result": {
+    "sharingEnabled": false,
+    "consentedAt": null,
     "textSharingEnabled": true,
     "imageSharingEnabled": false,
     "textSharingConsentedAt": "2026-12-16T00:00:00.000Z",
@@ -68,8 +72,10 @@ Content-Type: application/json
 ```
 
 - 이미지로 전환하려면 `{"textSharingEnabled":false,"imageSharingEnabled":true,"consentVersion":"family-v2"}`를 보낸다. 이미지 철회는 `{"imageSharingEnabled":false}`만 보낸다. 생략한 유형은 유지한다.
-- 토글 누락, 구형 `sharingEnabled` 단독 요청, null, 잘못된 타입, ON 버전 누락·불일치는 400이다. JWT 오류는 401, 미가입은 403이다. 안내 게시 후 `FAMILY_SHARING_CONSENT_VERSION`을 설정한다. 미설정 시 ON은 503이며 OFF는 가능하다.
-- `sharingEnabled`와 `consentedAt`은 유형별 필드로 교체됐다. 초대 수락 응답도 두 Boolean을 반환한다. 구버전 클라이언트와 호환되지 않으므로 FE와 배포 시점을 맞춘다.
+- 토글 누락, 구형과 유형별 필드 혼용, null, 잘못된 타입, ON 버전 누락·불일치는 400이다. JWT 오류는 401, 미가입은 403이다. 안내 게시 후 `FAMILY_SHARING_CONSENT_VERSION`을 설정한다. 미설정 시 ON은 503이며 OFF는 가능하다.
+- GET·PATCH·초대 수락의 `sharingEnabled`는 두 토글의 AND다. 한 유형만 공유 중이면 구형 앱에 false로 보이지만 해당 유형은 계속 공유된다. 실제 범위 확인과 개별 변경은 최신 앱을 사용한다. 초대 수락 시 세 토글 모두 false다.
+- 구형 PATCH `{"sharingEnabled":false}`는 버전 없이 두 유형을 즉시 철회한다. `{"sharingEnabled":true,"consentVersion":"family-v2"}`는 두 유형 모두 이미 활성화돼 있고 각각 동의 시각 및 현재 버전이 확인될 때만 그대로 반환한다. 신규 동의·재활성화에는 유형별 요청이 필요하다. 기존 동의 이력만 남은 경우에도 구형 ON은 400이다.
+- 구형 앱 cce6736은 혼합 상태와 유형별 신규 동의를 표현하지 못한다. 최신 chore/final-polish 270310a 및 dev c1232ea는 유형별 요청을 사용한다.
 - migration은 기존 통합 동의와 시각·버전을 삭제하며 기존·신규 가입자 모두 OFF에서 시작한다. 가족 연결, 검사 기록, 알림 설정은 유지한다. `family_members`에 유형별 최초 시각과 마지막 활성화 당시 안내 버전(`textSharingConsentVersion`, `imageSharingConsentVersion`)을 독립 저장한다. 철회 후에도 시각은 남으므로 ON 여부는 Boolean으로만 판단한다.
 
 ### 가족 조회 및 알림

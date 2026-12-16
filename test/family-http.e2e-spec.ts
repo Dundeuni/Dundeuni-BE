@@ -287,6 +287,7 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
     expect(attempts.find(({ status }) => status === 201)?.body.result).toEqual({
       familyId: group.id,
       role: 'MEMBER',
+      sharingEnabled: false,
       textSharingEnabled: false,
       imageSharingEnabled: false,
     });
@@ -352,6 +353,8 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
         .expect(200)
         .expect(({ body }) =>
           expect(body.result).toEqual({
+            sharingEnabled: false,
+            consentedAt: null,
             textSharingEnabled: false,
             imageSharingEnabled: false,
             textSharingConsentedAt: null,
@@ -399,6 +402,70 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
     } finally {
       delete process.env.FAMILY_SHARING_CONSENT_VERSION;
     }
+  });
+
+  it('keeps legacy reads and withdrawal compatible without granting either scope', async () => {
+    const owner = randomUUID();
+    await family.provisionForVerifiedPayment(owner, '기존 앱');
+    const auth = await sign(owner);
+    const path = '/api/family/sharing-settings';
+    const patch = (data: object) =>
+      api().patch(path).set('Authorization', auth).send(data);
+    const get = () => api().get(path).set('Authorization', auth).expect(200);
+    const consentVersion = 'test-v1';
+    const legacyOn = { sharingEnabled: true, consentVersion };
+    for (const invalid of [
+      legacyOn,
+      { sharingEnabled: 'false' },
+      { sharingEnabled: null },
+      { sharingEnabled: false, textSharingEnabled: true, consentVersion },
+      { sharingEnabled: true, imageSharingEnabled: false, consentVersion },
+    ])
+      await patch(invalid).expect(400);
+    await patch({ textSharingEnabled: true, consentVersion }).expect(200);
+    expect((await get()).body.result).toMatchObject({
+      sharingEnabled: false,
+      textSharingEnabled: true,
+      imageSharingEnabled: false,
+    });
+    await patch(legacyOn).expect(400);
+    const both = await patch({
+      imageSharingEnabled: true,
+      consentVersion,
+    }).expect(200);
+    expect(both.body.result).toMatchObject({
+      sharingEnabled: true,
+      textSharingEnabled: true,
+      imageSharingEnabled: true,
+      consentedAt: null,
+    });
+    expect((await get()).body.result).toEqual(both.body.result);
+    await patch({ sharingEnabled: true }).expect(400);
+    await patch({ sharingEnabled: true, consentVersion: 'old' }).expect(400);
+    expect((await patch(legacyOn).expect(200)).body.result).toEqual(
+      both.body.result,
+    );
+    process.env.FAMILY_SHARING_CONSENT_VERSION = 'test-v2';
+    await patch({ sharingEnabled: true, consentVersion: 'test-v2' }).expect(
+      400,
+    );
+    delete process.env.FAMILY_SHARING_CONSENT_VERSION;
+    await patch(legacyOn).expect(503);
+    const off = await patch({ sharingEnabled: false }).expect(200);
+    expect(off.body.result).toMatchObject({
+      sharingEnabled: false,
+      textSharingEnabled: false,
+      imageSharingEnabled: false,
+      textSharingConsentedAt: both.body.result.textSharingConsentedAt,
+      imageSharingConsentedAt: both.body.result.imageSharingConsentedAt,
+    });
+    process.env.FAMILY_SHARING_CONSENT_VERSION = consentVersion;
+    await patch(legacyOn).expect(400);
+    expect((await get()).body.result).toMatchObject({
+      sharingEnabled: false,
+      textSharingEnabled: false,
+      imageSharingEnabled: false,
+    });
   });
 
   it('filters both family views before selecting the latest record and revokes each scope immediately', async () => {
