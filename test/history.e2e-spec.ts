@@ -77,4 +77,25 @@ describe('integrated history', () => {
       findFirst.mock.calls[0][0].select.phoneResult.select,
     ).not.toHaveProperty('rawData');
   });
+
+  it('redacts legacy phone values in list and detail', async () => {
+    const id = randomUUID();
+    const item = {
+      id,
+      type: 'PHONE',
+      modelResults: [],
+      phoneResult: {
+        phoneNumber: '01012345678',
+        spamType: '010-1234-5678',
+        reasons: ['010 1234 5678'],
+      },
+    };
+    findMany.mockResolvedValue([item]);
+    findFirst.mockResolvedValue(item);
+    for (const path of ['/api/history', '/api/history/' + id]) {
+      const r = await request(app.getHttpServer()).get(path).expect(200);
+      expect(r.text).toContain('010********');
+      expect(r.text).not.toMatch(/010[ -]?1234[ -]?5678/);
+    }
+  });
 });

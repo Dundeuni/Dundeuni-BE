@@ -1,3 +1,4 @@
+import { maskPhone, redactPhoneText } from './phone-privacy.policy';
 import {
   Controller,
   Delete,
@@ -54,7 +55,19 @@ export class HistoryController {
       isSuccess: true,
       code: 'HISTORY200',
       message: '분석 기록 조회에 성공했습니다.',
-      result: { items },
+      result: {
+        items: items.map((item) =>
+          item.phoneResult
+            ? {
+                ...item,
+                phoneResult: {
+                  riskLevel: item.phoneResult.riskLevel,
+                  phoneNumber: maskPhone(item.phoneResult.phoneNumber),
+                },
+              }
+            : item,
+        ),
+      },
     };
   }
 
@@ -118,6 +131,22 @@ export class HistoryController {
       message: '분석 기록 조회에 성공했습니다.',
       result: {
         ...row,
+        phoneResult: row.phoneResult
+          ? {
+              provider: row.phoneResult.provider,
+              riskLevel: row.phoneResult.riskLevel,
+              reportCount: row.phoneResult.reportCount,
+              policyVersion: row.phoneResult.policyVersion,
+              analyzedAt: row.phoneResult.analyzedAt,
+              phoneNumber: maskPhone(row.phoneResult.phoneNumber),
+              spamType: redactPhoneText(row.phoneResult.spamType),
+              reasons: Array.isArray(row.phoneResult.reasons)
+                ? row.phoneResult.reasons.flatMap(
+                    (reason) => redactPhoneText(reason) ?? [],
+                  )
+                : [],
+            }
+          : null,
         modelResults: row.modelResults.map(({ recheck, ...model }) =>
           effectiveModel(
             model.kind === 'GENERATION' ? 'generation' : 'manipulation',
@@ -132,7 +161,7 @@ export class HistoryController {
 
 @ApiTags('History')
 @ApiBearerAuth()
-@Controller(['history', 'analysis/history'])
+@Controller('history')
 @UseGuards(AuthSessionGuard)
 @UseFilters(ApiErrorFilter)
 export class HistoryDeleteController {
@@ -148,7 +177,11 @@ export class HistoryDeleteController {
       where: { id, userId: request.user.id },
     });
     if (!count)
-      throw new ApiError(404, 'COMMON404', '검사 기록이 없거나 조회할 수 없습니다.');
+      throw new ApiError(
+        404,
+        'COMMON404',
+        '검사 기록이 없거나 조회할 수 없습니다.',
+      );
     return {
       isSuccess: true,
       code: 'ANALYSIS200',

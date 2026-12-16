@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { AnalysisSummaryRepository } from '../src/domains/analysis/analysis-summary.repository';
 import { configureAnalysisSwagger } from '../src/domains/analysis/analysis.swagger';
 import { randomUUID } from 'node:crypto';
@@ -99,6 +100,20 @@ describe('IMAGE analysis API', () => {
         return { analysis: await pending, claimed: true };
       },
     ),
+    terminateStale: jest.fn(async (id: string, cutoff: Date) => {
+      const row = rows.get(id)!;
+      if (
+        ['QUEUED', 'ANALYZING'].includes(row.status) &&
+        row.createdAt <= cutoff &&
+        !row.errorCode
+      )
+        update(id, {
+          status: 'FAILED',
+          errorCode: 'ANALYSIS503',
+          completedAt: new Date(),
+        });
+      return row;
+    }),
     analyzing: jest.fn(async (id: string) =>
       update(id, { status: 'ANALYZING' }),
     ),
@@ -135,6 +150,7 @@ describe('IMAGE analysis API', () => {
     Object.assign(row, patch);
     return row;
   }
+  let retentionSeconds = '86400';
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(ConfigService)
@@ -145,7 +161,7 @@ describe('IMAGE analysis API', () => {
             AI_REQUEST_TIMEOUT_MS: '100',
             NODE_ENV: 'test',
             ANALYSIS_MAX_FILE_BYTES: '1024',
-            ANALYSIS_RETENTION_SECONDS: '86400',
+            ANALYSIS_RETENTION_SECONDS: retentionSeconds,
           })[key],
       })
       .overrideProvider(AnalysisSummaryRepository)
@@ -186,6 +202,7 @@ describe('IMAGE analysis API', () => {
     await app.listen(0, '127.0.0.1');
   });
   beforeEach(() => {
+    retentionSeconds = '86400';
     summaries.enqueueSafely.mockClear();
     rows = new Map();
     modelRows = new Map();
@@ -208,6 +225,64 @@ describe('IMAGE analysis API', () => {
   const upload = () =>
     post().field('type', 'IMAGE').attach('file', png(), 'sample.png');
 
+  it.each(['QUEUED', 'ANALYZING'] as const)(
+    'terminates an abandoned %s claim without another AI call',
+    async (status) => {
+      const first = await keyedUpload('abandoned').expect(202);
+      const row = rows.get(first.body.result.analysisId)!;
+      Object.assign(row, {
+        status,
+        completedAt: null,
+        createdAt: new Date(Date.now() - 120000),
+      });
+      provider.analyze.mockClear();
+      const responses = await Promise.all([
+        keyedUpload('abandoned'),
+        keyedUpload('abandoned'),
+      ]);
+      expect(responses.map((r) => r.status)).toEqual([503, 503]);
+      expect(row).toMatchObject({ status: 'FAILED', errorCode: 'ANALYSIS503' });
+      expect(provider.analyze).not.toHaveBeenCalled();
+      expect(usage.reserveAiUsage).toHaveBeenCalledTimes(1);
+    },
+  );
+  it.each([
+    ['86400', 1],
+    ['604800', 7],
+    ['1209600', 14],
+    ['2592000', 30],
+    ['2592001', 30],
+    ['2678400', 30],
+  ])('stores IMAGE expiry for %s seconds at %i days', async (value, days) => {
+    retentionSeconds = value;
+    const before = Date.now();
+    const response = await upload().expect(202);
+    const after = Date.now();
+    const stored = rows.get(response.body.result.analysisId)!;
+    expect(response.body.result.expiresAt).toBe(stored.expiresAt.toISOString());
+    expect(stored.expiresAt.getTime()).toBeGreaterThanOrEqual(
+      before + days * 86400000,
+    );
+    expect(stored.expiresAt.getTime()).toBeLessThanOrEqual(
+      after + days * 86400000,
+    );
+  });
+  it.each(['0', '-1', 'invalid'])(
+    'rejects invalid retention configuration %s',
+    async (value) => {
+      retentionSeconds = value;
+      const response = await upload().expect(500);
+      expect(response.body.code).toBe('COMMON500');
+      expect(repository.create).not.toHaveBeenCalled();
+      expect(provider.analyze).not.toHaveBeenCalled();
+      expect(usage.reserveAiUsage).not.toHaveBeenCalled();
+    },
+  );
+  it('documents a 30-day default in the environment template', () => {
+    expect(readFileSync('.env.example', 'utf8')).toMatch(
+      /^ANALYSIS_RETENTION_SECONDS=2592000$/m,
+    );
+  });
   it('accepts IMAGE and returns separate AI result', async () => {
     const response = await upload().expect(202);
     expect(response.body.result).toMatchObject({

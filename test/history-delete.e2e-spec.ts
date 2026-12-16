@@ -2,6 +2,11 @@ import { ExecutionContext, INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
+import { AnalysisHistoryController } from '../src/domains/analysis/analysis-history.controller';
+import { AnalysisHistoryService } from '../src/domains/analysis/analysis-history.service';
+import { AnalysisHistoryRepository } from '../src/domains/analysis/analysis-history.repository';
+import { ImageHistorySummaryService } from '../src/domains/analysis/image-history-summary.service';
+import { PhoneHistoryService } from '../src/domains/analysis/phone-history.service';
 import { HistoryDeleteController } from '../src/domains/analysis/history.controller';
 import { AuthSessionGuard } from '../src/domains/auth/auth-session.guard';
 import { PrismaService } from '../src/prisma/prisma.service';
@@ -11,8 +16,12 @@ describe('history deletion', () => {
   const deleteMany = jest.fn();
   beforeAll(async () => {
     const module = await Test.createTestingModule({
-      controllers: [HistoryDeleteController],
+      controllers: [HistoryDeleteController, AnalysisHistoryController],
       providers: [
+        AnalysisHistoryService,
+        AnalysisHistoryRepository,
+        ImageHistorySummaryService,
+        PhoneHistoryService,
         { provide: PrismaService, useValue: { analysis: { deleteMany } } },
       ],
     })
@@ -43,7 +52,9 @@ describe('history deletion', () => {
         .set('Authorization', 'Bearer test')
         .expect(200);
       expect(response.body.result).toEqual({ deletedCount: 1 });
-      expect(deleteMany).toHaveBeenCalledWith({ where: { id, userId: 'owner' } });
+      expect(deleteMany).toHaveBeenCalledWith({
+        where: { id, userId: 'owner' },
+      });
     },
   );
 

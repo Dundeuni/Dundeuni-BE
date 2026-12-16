@@ -4,7 +4,8 @@
   "private": true,
   "description": "든든이 디지털 안전 서비스 백엔드",
   "scripts": {
-    "build": "nest build",
+    "build": "npm run prisma:generate && nest build",
+    "db:migrate": "npm run prisma:migrate",
     "start": "node dist/main",
     "start:dev": "nest start --watch",
     "start:debug": "nest start --debug --watch",

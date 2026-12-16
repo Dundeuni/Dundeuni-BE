@@ -229,6 +229,19 @@ dbDescribe('Local auth with real PostgreSQL (isolated database)', () => {
       .set('Authorization', `Bearer ${first.accessToken}`)
       .expect(401);
   });
+  it('rejects revoked sessions on paginated history, photo uploads and paid phone lookup', async () => {
+    const api = request(app.getHttpServer());
+    for (const call of [
+      () => api.get('/api/analysis/history'),
+      () => api.get('/api/analysis/image-uploads/' + randomUUID()),
+      () =>
+        api.post('/api/analyses/phone').send({ phoneNumber: '01000000000' }),
+    ]) {
+      await call()
+        .set('Authorization', 'Bearer ' + first.accessToken)
+        .expect(401);
+    }
+  });
   it('authenticates a new login against the stored password after logout', async () => {
     const res = await post('login')
       .send({ email: account.email, password: account.password })

@@ -95,3 +95,10 @@ TEXT와 문자 캡처에는 모든 환경에서 로그인한 사용자의 Bearer
 - 정책 해시가 없거나 다르면 후속 WARNING과 CLEAR를 신뢰하지 않는다. AI 서버가 재검사 근거를 보내지 않아도 1차 경고는 유지하며 무경고는 미확정으로 처리한다.
 
 [이미지 분석 API의 판정 및 저장 규칙](docs/api/analysis.md#이미지-재검사)
+
+## QA 통합 기능
+
+- `npm run db:migrate`는 기존 `prisma:migrate`와 같은 배포 명령이다. Railway는 배포 전 이 명령을 실행하고 `/api/health`를 검사한다. 컨테이너에서 외부 연결을 받으려면 서비스 변수에 `HOST=0.0.0.0`을 지정한다. 로컬 기본 바인딩은 루프백이다.
+- [검사 기록과 전화번호 조회](docs/api/qa-history.md)는 유효한 DB 세션을 요구한다. 사용자별 전화번호 조회 한도는 UTC 일 기준 기본 10회다.
+- [기록 만료 처리](docs/api/analysis-expiry.md)는 서버 시작 시 실행된다. 기존 만료일을 소급 변경하지 않는다. 배포 전 대상 DB와 보관 정책을 확인한다.
+- [중단된 분석 요청 복구](docs/api/idempotency-recovery.md)는 같은 키로 외부 분석을 반복하지 않는다.
