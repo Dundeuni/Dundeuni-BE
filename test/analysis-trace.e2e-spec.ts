@@ -1,3 +1,5 @@
+import { validateRechecks } from '../src/domains/analysis/image-recheck';
+import { stage, testPolicy, warnings, wire } from './fixtures/stride';
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'node:crypto';
@@ -128,5 +130,104 @@ describe('analysis trace privacy and correlation', () => {
     });
     expect(events).toHaveLength(3);
     expect(JSON.stringify(events)).not.toContain('private-');
+  });
+});
+
+describe('image score diagnostics', () => {
+  afterEach(() => jest.restoreAllMocks());
+  function capture(data: Parameters<typeof validateRechecks>[0]) {
+    const logs = jest
+      .spyOn(Logger.prototype, 'log')
+      .mockImplementation(() => {});
+    analysisTrace(
+      { method: 'POST', originalUrl: '/api/analysis' } as Request,
+      Object.assign(new EventEmitter(), { locals: {} }) as unknown as Response,
+      () => {
+        bindAnalysis(data.analysisId, data.requestId, data.elementId);
+        validateRechecks(data, testPolicy);
+      },
+    );
+    const events = logs.mock.calls.map(([value]) => value);
+    expect(JSON.stringify(events)).not.toContain(testPolicy);
+    expect(JSON.stringify(events)).not.toContain(
+      data.analysisImage.inputSha256,
+    );
+    expect(JSON.stringify(events)).not.toContain('private-');
+    return events;
+  }
+
+  it.each([
+    'TIMEOUT',
+    'NO_BUDGET',
+    'FAILED',
+    'MEMORY_GUARD',
+    'RUNTIME_UNAVAILABLE',
+    'SCORE_ONLY',
+  ])('identifies %s even after an earlier CLEAR', (status) => {
+    const data = wire();
+    const axis = data.recheck.axes.manipulation;
+    axis.stages[1] = stage('F203', status);
+    axis.finalDecision = 'INCONCLUSIVE';
+    const events = capture(data);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        event: 'IMAGE_RECHECK_STAGE',
+        stage: 'F203',
+        stageStatus: status,
+        elapsedMs: 10,
+      }),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        event: 'IMAGE_RECHECK',
+        analysisId: data.analysisId,
+        kind: 'manipulation',
+        primaryDisplayScore: 100,
+        finalDisplayScore: null,
+        validation: 'VALID',
+        policyHashMatched: true,
+        nullReason: 'RECHECK_' + status,
+      }),
+    );
+  });
+
+  it('keeps zero and warning scores distinct from null', () => {
+    const data = warnings(wire(), false, 'F203');
+    data.recheck.axes.generation.stages[0].score = 0;
+    const events = capture(data);
+    for (const score of [0, 50])
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          event: 'IMAGE_RECHECK',
+          finalDisplayScore: score,
+          nullReason: null,
+        }),
+      );
+  });
+
+  it('distinguishes missing evidence, rejected policy and malformed data', () => {
+    const data = wire();
+    data.recheck.policyHash = 'private-policy';
+    data.recheck.axes.manipulation.stages[0].status = 'private-status';
+    const events = capture(data);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        kind: 'generation',
+        policyHashMatched: false,
+        nullReason: 'POLICY_HASH_MISMATCH',
+      }),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        kind: 'manipulation',
+        nullReason: 'RECHECK_INVALID',
+      }),
+    );
+    expect(capture({ ...data, recheck: null })).toContainEqual(
+      expect.objectContaining({
+        validation: 'MISSING',
+        nullReason: 'RECHECK_MISSING',
+      }),
+    );
   });
 });

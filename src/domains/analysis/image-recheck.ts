@@ -1,3 +1,4 @@
+import { traceAnalysis } from './analysis-trace';
 import type {
   AiImageAnalysisResponseV02,
   AiModelDecision,
@@ -100,6 +101,7 @@ export function validateRechecks(
     record(root) &&
     root.policyHash === policyHash;
   const reviews: Reviews = {};
+  const rejectedPolicy = new Set<ModelKind>();
   for (const kind of response.requestedModels) {
     const first = response[kind];
     if (!first) continue;
@@ -165,8 +167,11 @@ export function validateRechecks(
       if (active === (status === 'SKIPPED')) break;
       active = false;
       if (status === 'CLEAR' || status === 'WARNING') {
+        if (!trusted) {
+          rejectedPolicy.add(kind);
+          break;
+        }
         if (
-          !trusted ||
           !score(value) ||
           !score(threshold) ||
           value >= threshold !== (status === 'WARNING')
@@ -215,6 +220,69 @@ export function validateRechecks(
       stages,
     };
   }
+  // Preserve diagnostic evidence even when validation discards an entire axis.
+  // Never copy arbitrary upstream fields, identifiers, scores or hashes to logs.
+  for (const kind of response.requestedModels) {
+    const first = response[kind];
+    const review = reviews[kind];
+    if (!first || !review) continue;
+    const axis = evidence?.[kind];
+    const stages =
+      record(axis) && Array.isArray(axis.stages) ? axis.stages : [];
+    for (const [index, stage] of axes[kind].stages.entries()) {
+      const raw: unknown = stages[index];
+      if (!record(raw) || raw.model !== stage) continue;
+      const { status, elapsedMs } = raw;
+      traceAnalysis('IMAGE_RECHECK_STAGE', {
+        kind,
+        stage,
+        stageStatus:
+          typeof status === 'string' &&
+          (interruptions.has(status) ||
+            ['CLEAR', 'WARNING', 'SKIPPED', 'SCORE_ONLY'].includes(status))
+            ? status
+            : 'UNKNOWN',
+        elapsedMs:
+          typeof elapsedMs === 'number' &&
+          Number.isSafeInteger(elapsedMs) &&
+          elapsedMs >= 0
+            ? elapsedMs
+            : null,
+      });
+    }
+    const final = effectiveModel(
+      kind,
+      { ...first, limitations: first.limitations ?? [] },
+      review,
+    );
+    const finalDisplayScore =
+      first.status === 'FAILED' ? null : final.displayScore;
+    const policyHashMatched =
+      policyHash &&
+      /^[a-f0-9]{64}$/.test(policyHash) &&
+      record(root) &&
+      typeof root.policyHash === 'string'
+        ? trusted
+        : null;
+    traceAnalysis('IMAGE_RECHECK', {
+      kind,
+      primaryDecision: first.decision,
+      primaryDisplayScore: first.displayScore,
+      finalDecision: final.decision,
+      finalDisplayScore,
+      validation: review.validation,
+      applied: review.applied,
+      policyHashMatched,
+      nullReason:
+        finalDisplayScore !== null
+          ? null
+          : rejectedPolicy.has(kind)
+            ? policyHashMatched === false
+              ? 'POLICY_HASH_MISMATCH'
+              : 'POLICY_HASH_UNAVAILABLE'
+            : missingScoreReason(review),
+    });
+  }
   return reviews;
 }
 
@@ -259,4 +327,24 @@ export function effectiveModel<
     reasons: [],
     limitations: [],
   };
+}
+
+function missingScoreReason(review: Recheck) {
+  switch (review.validation) {
+    case 'NOT_APPLICABLE':
+      return 'PRIMARY_FAILED';
+    case 'MISSING':
+      return 'RECHECK_MISSING';
+    case 'INVALID':
+      return 'RECHECK_INVALID';
+    case 'VALID': {
+      const stopped = review.stages.find(
+        ({ status }) => interruptions.has(status) || status === 'SCORE_ONLY',
+      );
+      if (stopped) return 'RECHECK_' + stopped.status;
+      return review.applied
+        ? 'FINAL_SCORE_UNAVAILABLE'
+        : 'PRIMARY_SCORE_UNAVAILABLE';
+    }
+  }
 }

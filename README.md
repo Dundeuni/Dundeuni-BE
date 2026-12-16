@@ -91,7 +91,9 @@ TEXT와 문자 캡처에는 모든 환경에서 로그인한 사용자의 Bearer
 
 - 기본값은 `DUNDEUNI_RECHECK=0`이다. 1차 STRIDE 판정은 이 설정과 무관하게 지원한다.
 - AI 서버에서 재검사를 별도로 활성화한다. BE에는 승인된 정책의 SHA-256을 소문자 16진수 64자리로 `DUNDEUNI_RECHECK_POLICY_SHA256`에 설정하고 `DUNDEUNI_RECHECK=1`로 재시작한다. 예시 응답의 테스트 해시는 사용하지 않는다.
-- 기존 multipart에 필드를 추가하지 않는다. 활성화하면 요청 시작부터 9초와 `AI_REQUEST_TIMEOUT_MS` 중 짧은 시간을 적용한다. 응답이 도착하지 않으면 기존 분석 오류로 처리한다. 응답 내 후속 단계만 중단되면 경고가 없는 해당 축을 미확정으로 표시한다.
+- 기존 multipart에 필드를 추가하지 않는다. 활성화하면 요청 시작부터 15초와 `AI_REQUEST_TIMEOUT_MS` 중 짧은 시간을 적용한다. 응답이 도착하지 않으면 기존 분석 오류로 처리한다. 응답 내 후속 단계만 중단되면 경고가 없는 해당 축을 미확정으로 표시한다.
+- 같은 `analysisId`의 `AnalysisTrace` 로그에서 `IMAGE_AI_BUDGET`으로 마감 시각과 남은 시간을 확인한다. `IMAGE_PROCESS_FAILED`의 `failureKind=TIMEOUT`은 BE가 AI 요청을 시간 초과로 종료한 경우다.
+- AI가 응답한 경우 `IMAGE_RECHECK_STAGE`에서 모델별 상태와 `elapsedMs`를 확인한다. `IMAGE_RECHECK`의 `primaryDisplayScore`, `finalDisplayScore`, `nullReason`으로 최초 점수와 최종 점수를 비교한다. `RECHECK_TIMEOUT`은 단계 시간 초과, `RECHECK_NO_BUDGET`은 남은 시간 부족, `RECHECK_MISSING`은 응답 누락, `POLICY_HASH_MISMATCH`는 정책 해시 불일치로 판정 적용이 거부된 경우다. `IMAGE_DETAIL_SCORE`에서 상세 조회 시 반환하는 점수를 확인한다.
 - 정책 해시가 없거나 다르면 후속 WARNING과 CLEAR를 신뢰하지 않는다. AI 서버가 재검사 근거를 보내지 않아도 1차 경고는 유지하며 무경고는 미확정으로 처리한다.
 
 [이미지 분석 API의 판정 및 저장 규칙](docs/api/analysis.md#이미지-재검사)

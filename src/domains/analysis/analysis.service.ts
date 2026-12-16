@@ -223,6 +223,16 @@ export class AnalysisService {
         const elementId = photoSelection?.elementId ?? randomUUID();
         const requestId = randomUUID();
         bindAnalysis(analysis.id, requestId, elementId);
+        const deadlineAt = new Date(
+          recheck
+            ? startedAt + Math.min(15000, timeoutMs)
+            : Date.now() + timeoutMs,
+        ).toISOString();
+        traceAnalysis('IMAGE_AI_BUDGET', {
+          deadlineAt,
+          remainingBudgetMs: Math.max(0, Date.parse(deadlineAt) - Date.now()),
+          recheckRequested: recheck,
+        });
         const result = await this.imageAnalysis.analyze(file, {
           file,
           analysisId: analysis.id,
@@ -234,11 +244,7 @@ export class AnalysisService {
               : 'IMAGE',
           recheck,
           models: 'ALL',
-          deadlineAt: new Date(
-            recheck
-              ? startedAt + Math.min(9000, timeoutMs)
-              : Date.now() + timeoutMs,
-          ).toISOString(),
+          deadlineAt,
         });
         if ('format' in result) {
           traceAnalysis('IMAGE_VALIDATED', {
@@ -361,11 +367,15 @@ export class AnalysisService {
     row: AnalysisModelResult | undefined,
   ): ImageModelPublicResultDto | null {
     if (!row) return null;
-    const model = effectiveModel(
-      row.kind === 'GENERATION' ? 'generation' : 'manipulation',
-      row,
-      row.recheck,
-    );
+    const kind = row.kind === 'GENERATION' ? 'generation' : 'manipulation';
+    const model = effectiveModel(kind, row, row.recheck);
+    traceAnalysis('IMAGE_DETAIL_SCORE', {
+      kind,
+      primaryDecision: row.decision,
+      primaryDisplayScore: row.displayScore,
+      finalDecision: model.status === 'FAILED' ? null : model.decision,
+      finalDisplayScore: model.status === 'FAILED' ? null : model.displayScore,
+    });
     return {
       modelName: model.modelName,
       modelVersion: model.modelVersion,

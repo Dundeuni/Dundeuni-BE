@@ -239,6 +239,7 @@ dbDescribe('STRIDE and recheck PostgreSQL round trip', () => {
   });
   it('persists primary evidence separately and replays the same effective result', async () => {
     const key = randomUUID();
+    const beforePost = Date.now();
     const { body } = await post(key).expect(202);
     const id = body.result.analysisId;
     expect(body.result).toMatchObject({
@@ -251,7 +252,10 @@ dbDescribe('STRIDE and recheck PostgreSQL round trip', () => {
     expect(analyze).toHaveBeenCalledTimes(1);
     const ctx = analyze.mock.calls[0][1];
     expect(ctx.sourceType).toBe('IMAGE');
-    expect(Date.parse(ctx.deadlineAt)).toBeLessThanOrEqual(Date.now() + 9000);
+    expect(Date.parse(ctx.deadlineAt)).toBeGreaterThanOrEqual(
+      beforePost + 15000,
+    );
+    expect(Date.parse(ctx.deadlineAt)).toBeLessThanOrEqual(Date.now() + 15000);
     const stored = await rows(id);
     expect(stored).toHaveLength(2);
     expect(stored).toEqual(

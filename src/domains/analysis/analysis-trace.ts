@@ -40,6 +40,21 @@ export function traceAnalysis(
     state?: string;
     prismaCode?: string;
     failureKind?: string;
+    deadlineAt?: string;
+    remainingBudgetMs?: number;
+    recheckRequested?: boolean;
+    kind?: 'generation' | 'manipulation';
+    primaryDisplayScore?: number | null;
+    finalDisplayScore?: number | null;
+    primaryDecision?: string | null;
+    finalDecision?: string | null;
+    validation?: string;
+    applied?: boolean;
+    policyHashMatched?: boolean | null;
+    nullReason?: string | null;
+    stage?: string;
+    stageStatus?: string;
+    elapsedMs?: number | null;
   } = {},
 ) {
   const trace = context.getStore();
