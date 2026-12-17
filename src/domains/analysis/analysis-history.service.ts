@@ -52,6 +52,9 @@ export class AnalysisHistoryService {
                 : previewOf(row.textPreview)
               : (phone?.maskedPhoneNumber ?? null),
           status: row.status,
+          ...(row.type === 'TEXT' && row.status === 'COMPLETED'
+            ? { textDecision: this.textDecision(row.textResult) }
+            : {}),
           ...(row.type === 'IMAGE' &&
               row.status === 'COMPLETED' &&
               row.modelResults?.length
@@ -154,11 +157,7 @@ export class AnalysisHistoryService {
       value && typeof value === 'object' && !Array.isArray(value)
         ? (value as Record<string, unknown>)
         : {};
-    const decision = ['normal', 'phishing', 'defer'].includes(
-      data.decision as string,
-    )
-      ? (data.decision as string)
-      : null;
+    const decision = this.textDecision(value);
     const riskScore =
       typeof data.riskScore === 'number' &&
       Number.isFinite(data.riskScore) &&
@@ -187,6 +186,16 @@ export class AnalysisHistoryService {
           ? (data.quality as Record<string, boolean>).needsReview
           : null,
     };
+  }
+
+  private textDecision(value: unknown): string | null {
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+      return null;
+    const decision = (value as Record<string, unknown>).decision;
+    return typeof decision === 'string' &&
+      ['normal', 'phishing', 'defer'].includes(decision)
+      ? decision
+      : null;
   }
 
   private success<T>(message: string, result: T) {

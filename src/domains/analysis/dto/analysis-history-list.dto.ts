@@ -44,6 +44,13 @@ export class AnalysisHistoryItemDto {
   @ApiPropertyOptional({ type: String })
   imageOverallDecision?: string;
 
+  @ApiPropertyOptional({
+    type: String,
+    enum: ['normal', 'phishing', 'defer'],
+    nullable: true,
+  })
+  textDecision?: string | null;
+
   @ApiProperty({ format: 'date-time' }) createdAt!: string;
 }
 
