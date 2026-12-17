@@ -15,6 +15,16 @@ import {
 } from './dto/analysis-history-list.dto';
 import { AnalysisHistoryDetailDto } from './dto/analysis-history-detail.dto';
 
+function storedTextDecision(
+  value: unknown,
+): 'normal' | 'phishing' | 'defer' | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const decision = (value as Record<string, unknown>).decision;
+  return decision === 'normal' || decision === 'phishing' || decision === 'defer'
+    ? decision
+    : null;
+}
+
 @Injectable()
 export class AnalysisHistoryService {
   constructor(
@@ -40,6 +50,10 @@ export class AnalysisHistoryService {
           row.type === 'PHONE'
             ? this.phoneHistory.project(row.phoneResult)
             : null;
+        const textDecision =
+          row.type === 'TEXT' && row.status === 'COMPLETED'
+            ? storedTextDecision(row.textResult)
+            : null;
         return {
           analysisId: row.id,
           ...materialFields(row),
@@ -60,6 +74,7 @@ export class AnalysisHistoryService {
                   summaryInput(row.modelResults).overallResult.decision,
               }
             : {}),
+          ...(textDecision === null ? {} : { textDecision }),
           aiRiskLevel:
             row.type === 'PHONE' ? (phone?.riskLevel ?? null) : row.aiRiskLevel,
           createdAt: row.createdAt.toISOString(),
@@ -154,11 +169,7 @@ export class AnalysisHistoryService {
       value && typeof value === 'object' && !Array.isArray(value)
         ? (value as Record<string, unknown>)
         : {};
-    const decision = ['normal', 'phishing', 'defer'].includes(
-      data.decision as string,
-    )
-      ? (data.decision as string)
-      : null;
+    const decision = storedTextDecision(data);
     const riskScore =
       typeof data.riskScore === 'number' &&
       Number.isFinite(data.riskScore) &&

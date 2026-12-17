@@ -51,6 +51,32 @@ describe('TEXT stored history projection', () => {
       expect.any(Date),
     );
   });
+  it.each(['normal', 'phishing', 'defer'])(
+    'returns the same stored %s decision in list and detail without private fields',
+    async (decision) => {
+      const stored = { ...row, textResult: { ...row.textResult, decision } };
+      repository.list.mockResolvedValueOnce([[stored], 1]);
+      repository.findOwnedActive.mockResolvedValueOnce(stored);
+      const list = await service.list('owner', { page: 1, limit: 20 });
+      const detail = await service.findOne('owner', id);
+      expect(list.result.items[0].textDecision).toBe(decision);
+      expect(detail.result.detail).toMatchObject({ decision });
+      expect(JSON.stringify(list)).not.toMatch(
+        /textResult|riskScore|private raw|private input|evidence|limitations/,
+      );
+    },
+  );
+  it.each([
+    { status: 'FAILED', textResult: row.textResult },
+    { status: 'ANALYZING', textResult: row.textResult },
+    { status: 'COMPLETED', textResult: null },
+    { status: 'COMPLETED', textResult: {} },
+    { status: 'COMPLETED', textResult: { decision: 'unknown' } },
+  ])('omits unconfirmed list decisions (%j)', async (override) => {
+    repository.list.mockResolvedValueOnce([[{ ...row, ...override }], 1]);
+    const response = await service.list('owner', { page: 1, limit: 20 });
+    expect(response.result.items[0]).not.toHaveProperty('textDecision');
+  });
   it('only exposes allowlisted stored risk fields', async () => {
     const response = await service.findOne('owner', id);
     expect(response.result.detail).toMatchObject({

@@ -95,6 +95,27 @@ dbDescribe('history HTTP→Prisma→isolated PostgreSQL', () => {
     );
   });
 
+  it('lists stored TEXT decisions from PostgreSQL without exposing result JSON', async () => {
+    const text = await create(owner, {
+      type: 'TEXT',
+      aiRiskLevel: null,
+      textResult: { decision: 'phishing', riskScore: 0.9, text: 'private' },
+    });
+    const list = await get().expect(200);
+    expect(list.body.result.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          analysisId: text.id,
+          textDecision: 'phishing',
+        }),
+      ]),
+    );
+    expect(list.body.result.items[0]).not.toHaveProperty('textResult');
+    expect(list.body.result.items[0]).not.toHaveProperty('riskScore');
+    const detail = await get(`${path}/${text.id}`).expect(200);
+    expect(detail.body.result.detail.decision).toBe('phishing');
+  });
+
   it('stores an authenticated IMAGE result and existing Gemini completion, then reads only the saved summary', async () => {
     expectedImageCalls = 1;
     provider.analyze.mockResolvedValueOnce({
