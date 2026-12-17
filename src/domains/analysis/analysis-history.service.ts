@@ -1,6 +1,7 @@
 import { materialFields, previewOf } from './history-material';
 import { ImageHistorySummaryService } from './image-history-summary.service';
 import { effectiveModel } from './image-recheck';
+import { summaryInput } from './image-summary-content';
 import { PhoneHistoryService } from './phone-history.service';
 import { Injectable } from '@nestjs/common';
 import { ApiError } from '../../common/http/api-error';
@@ -51,6 +52,14 @@ export class AnalysisHistoryService {
                 : previewOf(row.textPreview)
               : (phone?.maskedPhoneNumber ?? null),
           status: row.status,
+          ...(row.type === 'IMAGE' &&
+              row.status === 'COMPLETED' &&
+              row.modelResults?.length
+            ? {
+                imageOverallDecision:
+                  summaryInput(row.modelResults).overallResult.decision,
+              }
+            : {}),
           aiRiskLevel:
             row.type === 'PHONE' ? (phone?.riskLevel ?? null) : row.aiRiskLevel,
           createdAt: row.createdAt.toISOString(),

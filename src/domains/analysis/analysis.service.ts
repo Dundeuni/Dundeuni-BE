@@ -237,7 +237,7 @@ export class AnalysisService {
         bindAnalysis(analysis.id, requestId, elementId);
         const deadlineAt = new Date(
           recheck
-            ? startedAt + Math.min(15000, timeoutMs)
+            ? startedAt + Math.min(105000, timeoutMs)
             : Date.now() + timeoutMs,
         ).toISOString();
         traceAnalysis('IMAGE_AI_BUDGET', {
