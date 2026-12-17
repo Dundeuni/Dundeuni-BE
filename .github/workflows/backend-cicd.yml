@@ -1,0 +1,105 @@
+name: Backend CI/CD
+
+on:
+  pull_request:
+    branches: [main, dev]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 15
+    env:
+      DATABASE_URL: postgresql://ci:ci-only@127.0.0.1:5432/postgres
+      HISTORY_DB_URL: postgresql://ci:ci-only@127.0.0.1:5432/history_test_1
+      PB23_DB_URL: postgresql://ci:ci-only@127.0.0.1:5432/pb23_test_1
+      V1_DB_TEST: '1'
+      FAMILY_TEST_DATABASE_URL: postgresql://ci:ci-only@127.0.0.1:5432/family_test_1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run prisma:generate
+      - name: Migrate isolated test databases
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          for db in history_test_1 pb23_test_1 family_test_1; do
+            docker exec "$PG_CONTAINER" createdb -U ci "$db"
+            DATABASE_URL="postgresql://ci:ci-only@127.0.0.1:5432/$db" npm run db:migrate
+          done
+      - run: npm test -- --runInBand
+      - name: Verify production Docker build
+        run: docker build -t dundeuni-api:ci .
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    concurrency:
+      group: dundeuni-aws-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Authenticate with AWS OIDC
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        with:
+          role-to-assume: arn:aws:iam::905418203315:role/dundeuni-github-deploy-role
+          aws-region: ap-northeast-2
+          role-session-name: dundeuni-backend-deploy
+      - name: Deploy through restricted SSM document
+        env:
+          DEPLOY_SHA: ${{ github.sha }}
+          INSTANCE_ID: i-0cc6b0b956542d0df
+          AWS_PAGER: ''
+        run: |
+          set -euo pipefail
+          [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
+          COMMAND_ID=$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name DundeuniDeployBackend \
+            --parameters "CommitSha=$DEPLOY_SHA" \
+            --timeout-seconds 120 \
+            --query Command.CommandId --output text)
+          echo "SSM command: $COMMAND_ID"
+          for ((i=0; i<200; i++)); do
+            STATUS=$(aws ssm get-command-invocation \
+              --command-id "$COMMAND_ID" --instance-id "$INSTANCE_ID" \
+              --query Status --output text 2>/dev/null || echo Pending)
+            echo "SSM status: $STATUS"
+            case "$STATUS" in
+              Success) exit 0 ;;
+              Pending|InProgress|Delayed|Cancelling) sleep 10 ;;
+              *) echo "Deployment failed. Inspect SSM execution in AWS."; exit 1 ;;
+            esac
+          done
+          echo "Timed out waiting for SSM"
+          exit 1
