@@ -20,6 +20,7 @@ const phoneSelect = {
 } satisfies Prisma.PhoneAnalysisResultSelect;
 const listSelect = {
   modelResults: true,
+  textResult: true,
   material: { select: { analysisId: true } },
   ...summarySelect,
   textPreview: true,

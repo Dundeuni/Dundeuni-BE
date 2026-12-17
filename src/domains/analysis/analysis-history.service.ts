@@ -15,6 +15,31 @@ import {
 } from './dto/analysis-history-list.dto';
 import { AnalysisHistoryDetailDto } from './dto/analysis-history-detail.dto';
 
+function storedTextDecision(
+  value: unknown,
+): 'normal' | 'phishing' | 'defer' | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const decision = (value as Record<string, unknown>).decision;
+  return decision === 'normal' || decision === 'phishing' || decision === 'defer'
+    ? decision
+    : null;
+}
+
+/** The list and detail share the same stored, recheck-aware image decision. */
+function imageHistoryDecision(
+  row: Pick<StoredHistory, 'type' | 'status' | 'modelResults'>,
+) {
+  if (
+    row.type !== 'IMAGE' ||
+    row.status !== 'COMPLETED' ||
+    !row.modelResults?.length
+  )
+    return {};
+  return {
+    imageOverallDecision: summaryInput(row.modelResults).overallResult.decision,
+  };
+}
+
 @Injectable()
 export class AnalysisHistoryService {
   constructor(
@@ -40,6 +65,10 @@ export class AnalysisHistoryService {
           row.type === 'PHONE'
             ? this.phoneHistory.project(row.phoneResult)
             : null;
+        const textDecision =
+          row.type === 'TEXT' && row.status === 'COMPLETED'
+            ? storedTextDecision(row.textResult)
+            : null;
         return {
           analysisId: row.id,
           ...materialFields(row),
@@ -52,14 +81,8 @@ export class AnalysisHistoryService {
                 : previewOf(row.textPreview)
               : (phone?.maskedPhoneNumber ?? null),
           status: row.status,
-          ...(row.type === 'IMAGE' &&
-              row.status === 'COMPLETED' &&
-              row.modelResults?.length
-            ? {
-                imageOverallDecision:
-                  summaryInput(row.modelResults).overallResult.decision,
-              }
-            : {}),
+          ...imageHistoryDecision(row),
+          ...(textDecision === null ? {} : { textDecision }),
           aiRiskLevel:
             row.type === 'PHONE' ? (phone?.riskLevel ?? null) : row.aiRiskLevel,
           createdAt: row.createdAt.toISOString(),
@@ -109,6 +132,7 @@ export class AnalysisHistoryService {
       ...materialFields(row),
       type: row.type,
       status: row.status,
+      ...imageHistoryDecision(row),
       aiGenerationScore: row.type === 'PHONE' ? null : row.aiGenerationScore,
       aiRiskLevel:
         row.type === 'PHONE' ? (phone?.riskLevel ?? null) : row.aiRiskLevel,
@@ -154,11 +178,7 @@ export class AnalysisHistoryService {
       value && typeof value === 'object' && !Array.isArray(value)
         ? (value as Record<string, unknown>)
         : {};
-    const decision = ['normal', 'phishing', 'defer'].includes(
-      data.decision as string,
-    )
-      ? (data.decision as string)
-      : null;
+    const decision = storedTextDecision(data);
     const riskScore =
       typeof data.riskScore === 'number' &&
       Number.isFinite(data.riskScore) &&

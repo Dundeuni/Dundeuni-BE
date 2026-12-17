@@ -43,6 +43,11 @@ export class AnalysisHistoryItemDto {
   @ApiProperty({ type: String, nullable: true }) aiRiskLevel!: string | null;
   @ApiPropertyOptional({ type: String })
   imageOverallDecision?: string;
+  @ApiPropertyOptional({
+    enum: ['normal', 'phishing', 'defer'],
+    description: '완료된 TEXT 검사의 저장된 분류 판정',
+  })
+  textDecision?: 'normal' | 'phishing' | 'defer';
 
   @ApiProperty({ format: 'date-time' }) createdAt!: string;
 }
