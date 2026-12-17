@@ -82,6 +82,19 @@ dbDescribe('history HTTP→Prisma→isolated PostgreSQL', () => {
     await prisma?.$disconnect();
   });
 
+  it('lists the model-based image verdict for completed inspections', async () => {
+    const image = await createWithModel();
+    const response = await get().expect(200);
+    expect(response.body.result.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          analysisId: image.id,
+          imageOverallDecision: 'GENERATION_OR_MANIPULATION_SUSPECTED',
+        }),
+      ]),
+    );
+  });
+
   it('stores an authenticated IMAGE result and existing Gemini completion, then reads only the saved summary', async () => {
     expectedImageCalls = 1;
     provider.analyze.mockResolvedValueOnce({

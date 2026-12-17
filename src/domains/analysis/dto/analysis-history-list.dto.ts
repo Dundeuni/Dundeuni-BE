@@ -41,6 +41,9 @@ export class AnalysisHistoryItemDto {
   targetSummary!: string | null;
   @ApiProperty({ enum: AnalysisStatus }) status!: AnalysisStatus;
   @ApiProperty({ type: String, nullable: true }) aiRiskLevel!: string | null;
+  @ApiPropertyOptional({ type: String })
+  imageOverallDecision?: string;
+
   @ApiProperty({ format: 'date-time' }) createdAt!: string;
 }
 
