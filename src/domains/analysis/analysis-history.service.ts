@@ -25,6 +25,21 @@ function storedTextDecision(
     : null;
 }
 
+/** The list and detail share the same stored, recheck-aware image decision. */
+function imageHistoryDecision(
+  row: Pick<StoredHistory, 'type' | 'status' | 'modelResults'>,
+) {
+  if (
+    row.type !== 'IMAGE' ||
+    row.status !== 'COMPLETED' ||
+    !row.modelResults?.length
+  )
+    return {};
+  return {
+    imageOverallDecision: summaryInput(row.modelResults).overallResult.decision,
+  };
+}
+
 @Injectable()
 export class AnalysisHistoryService {
   constructor(
@@ -66,14 +81,7 @@ export class AnalysisHistoryService {
                 : previewOf(row.textPreview)
               : (phone?.maskedPhoneNumber ?? null),
           status: row.status,
-          ...(row.type === 'IMAGE' &&
-              row.status === 'COMPLETED' &&
-              row.modelResults?.length
-            ? {
-                imageOverallDecision:
-                  summaryInput(row.modelResults).overallResult.decision,
-              }
-            : {}),
+          ...imageHistoryDecision(row),
           ...(textDecision === null ? {} : { textDecision }),
           aiRiskLevel:
             row.type === 'PHONE' ? (phone?.riskLevel ?? null) : row.aiRiskLevel,
@@ -124,6 +132,7 @@ export class AnalysisHistoryService {
       ...materialFields(row),
       type: row.type,
       status: row.status,
+      ...imageHistoryDecision(row),
       aiGenerationScore: row.type === 'PHONE' ? null : row.aiGenerationScore,
       aiRiskLevel:
         row.type === 'PHONE' ? (phone?.riskLevel ?? null) : row.aiRiskLevel,

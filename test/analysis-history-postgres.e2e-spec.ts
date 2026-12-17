@@ -93,6 +93,10 @@ dbDescribe('history HTTP→Prisma→isolated PostgreSQL', () => {
         }),
       ]),
     );
+    const detail = await get(`${path}/${image.id}`).expect(200);
+    expect(detail.body.result.imageOverallDecision).toBe(
+      'GENERATION_OR_MANIPULATION_SUSPECTED',
+    );
   });
 
   it('lists stored TEXT decisions from PostgreSQL without exposing result JSON', async () => {

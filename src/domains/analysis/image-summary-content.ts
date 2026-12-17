@@ -59,7 +59,12 @@ export interface SummaryDetail {
   reassurance: string;
 }
 
-function verifiedEvidence(row: AnalysisModelResult): EvidenceCode | null {
+type SummaryModel = Pick<
+  AnalysisModelResult,
+  'kind' | 'status' | 'decision' | 'displayScore' | 'reasons' | 'limitations' | 'recheck'
+>;
+
+function verifiedEvidence(row: SummaryModel): EvidenceCode | null {
   const { decision, kind, status, reasons } = row;
   if (
     status !== 'SUCCEEDED' ||
@@ -91,7 +96,7 @@ function verifiedEvidence(row: AnalysisModelResult): EvidenceCode | null {
     : null;
 }
 
-export function summaryInput(rows: AnalysisModelResult[]) {
+export function summaryInput(rows: SummaryModel[]) {
   const model = (kind: AnalysisModelResult['kind']) => {
     const primary = rows.find((result) => result.kind === kind);
     const row =

@@ -24,6 +24,8 @@ export class AnalysisHistoryDetailDto {
   @ApiProperty({ format: 'uuid' }) analysisId!: string;
   @ApiProperty({ enum: AnalysisType }) type!: AnalysisType;
   @ApiProperty({ enum: AnalysisStatus }) status!: AnalysisStatus;
+  @ApiPropertyOptional({ type: String })
+  imageOverallDecision?: string;
   @ApiProperty({ type: Number, nullable: true }) aiGenerationScore!:
     number | null;
   @ApiProperty({ type: String, nullable: true }) aiRiskLevel!: string | null;
