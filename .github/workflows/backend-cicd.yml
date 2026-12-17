@@ -53,6 +53,14 @@ jobs:
             docker exec "$PG_CONTAINER" createdb -U ci "$db"
             DATABASE_URL="postgresql://ci:ci-only@127.0.0.1:5432/$db" npm run db:migrate
           done
+      - name: Configure PostgreSQL client for Linux tests
+        run: |
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-client
+          fi
+          echo "PSQL_PATH=$(command -v psql)" >> "$GITHUB_ENV"
+          psql --version
       - run: npm test -- --runInBand
       - name: Verify production Docker build
         run: docker build -t dundeuni-api:ci .
