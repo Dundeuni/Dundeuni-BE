@@ -52,6 +52,7 @@ export class FamilyRepository {
     return this.prisma.$queryRaw<
       {
         memberId: string;
+        name: string;
         role: FamilyRole;
         joinedAt: Date;
         recentAnalysisAt: Date | null;
@@ -59,13 +60,14 @@ export class FamilyRepository {
         protectionStatus: 'PROTECTED' | 'CAUTION' | 'DANGER' | null;
       }[]
     >`
-      SELECT member."userId" AS "memberId", member.role, member."joinedAt",
+      SELECT member."userId" AS "memberId", users.nickname AS name, member.role, member."joinedAt",
         recent."completedAt" AS "recentAnalysisAt",
         recent.risk AS "recentRiskLevel",
         CASE recent.risk WHEN 'SAFE' THEN 'PROTECTED' ELSE recent.risk END AS "protectionStatus"
       FROM family_members AS viewer
       JOIN family_groups AS family ON family.id = viewer."familyId"
       JOIN family_members AS member ON member."familyId" = family.id
+      JOIN users ON users.id::text = member."userId"
       LEFT JOIN LATERAL (
         SELECT analysis."completedAt",
           CASE WHEN analysis."aiRiskLevel" IN ('SAFE', 'CAUTION', 'DANGER')
@@ -92,7 +94,7 @@ export class FamilyRepository {
               AND analysis."completedAt" <= ${daily}::timestamptz AT TIME ZONE 'UTC'
               AND analysis."completedAt" > ${dailyStart}::timestamptz AT TIME ZONE 'UTC')
           )
-          AND analysis."userId" = member."userId"
+          AND analysis."userId" = member."userId"::text
           AND analysis.status = 'COMPLETED'
           AND analysis."completedAt" IS NOT NULL
           AND analysis."expiresAt" > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')

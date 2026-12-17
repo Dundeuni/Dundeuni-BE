@@ -1,9 +1,11 @@
 import {
   Body,
+  Delete,
   Controller,
   Get,
   HttpCode,
   Patch,
+  Param,
   Post,
   Req,
   Res,
@@ -38,6 +40,8 @@ import {
   SyncSettingsDto,
   UpdateSharingSettingsDto,
   VerifiedInvitationDto,
+  CreateFamilyDto,
+  DisconnectMemberDto,
 } from './family.dto';
 import { FamilyService } from './family.service';
 
@@ -138,6 +142,28 @@ export class FamilyController {
   @FamilyResponse(FamilyDto, { nullable: true })
   async getFamily(@Req() req: AuthRequest) {
     return familyResult(await this.service.getFamily(req.user.id));
+  }
+
+  @Post()
+  @ApiOperation({ summary: '가족 그룹 생성 (생성자는 관리자)' })
+  @FamilyResponse(FamilyDto, { status: 201 })
+  @FamilyErrorResponse({ status: 409, description: '이미 가족에 가입됨' })
+  async createFamily(@Req() req: AuthRequest, @Body() body: CreateFamilyDto) {
+    return familyResult(await this.service.createFamilyForUser(req.user.id, body.name), 201);
+  }
+
+  @Delete('members/:memberId')
+  @ApiOperation({ summary: '관리자가 일반 구성원 연결 해제' })
+  @FamilyResponse(DisconnectMemberDto)
+  @FamilyErrorResponse({ status: 403, description: '가족 관리자 권한 필요' })
+  async disconnect(@Req() req: AuthRequest, @Param('memberId') memberId: string) {
+    return familyResult({ disconnected: await this.service.disconnectMember(req.user.id, memberId) });
+  }
+
+  @Delete('membership')
+  @ApiOperation({ summary: '일반 구성원 본인 가족 탈퇴' })
+  async leave(@Req() req: AuthRequest) {
+    return familyResult(await this.service.leaveFamily(req.user.id));
   }
 
   @Get('dashboard')

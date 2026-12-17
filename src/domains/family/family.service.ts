@@ -109,8 +109,7 @@ export class FamilyService {
     };
   }
 
-  // Called by the server after payment verification using trusted purchase data.
-  provisionForVerifiedPayment(ownerId: string, familyName: string) {
+  private createFamily(ownerId: string, familyName: string) {
     return this.repository.transaction(async (tx) => {
       await this.repository.lockUser(tx, ownerId);
       const existing = await tx.familyMember.findUnique({
@@ -128,6 +127,29 @@ export class FamilyService {
           members: { create: { userId: ownerId, role: 'ADMIN', slot: 1 } },
         },
       });
+    });
+  }
+
+  createFamilyForUser(ownerId: string, familyName: string) {
+    return this.createFamily(ownerId, familyName);
+  }
+
+  provisionForVerifiedPayment(ownerId: string, familyName: string) {
+    return this.createFamily(ownerId, familyName);
+  }
+
+  leaveFamily(userId: string) {
+    return this.repository.transaction(async (tx) => {
+      await this.repository.lockUser(tx, userId);
+      const member = await tx.familyMember.findUnique({ where: { userId } });
+      if (!member) throw this.memberRequired();
+      if (member.role !== 'MEMBER') throw this.adminRequired();
+      await this.repository.lockFamily(tx, member.familyId);
+      const current = await tx.familyMember.findUnique({ where: { userId } });
+      if (current?.role !== 'MEMBER' || current.familyId !== member.familyId)
+        throw this.memberRequired();
+      await tx.familyMember.delete({ where: { userId } });
+      return { left: true };
     });
   }
 

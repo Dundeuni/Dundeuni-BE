@@ -116,6 +116,7 @@ describeWithDatabase('Family internal services (isolated PostgreSQL)', () => {
 
   it('excludes screen crops and unknown text sources when OCR source metadata exists', async () => {
     const userId = randomUUID();
+    await prisma.user.create({ data: { id: userId, nickname: '검사 사용자' } });
     await service.provisionForVerifiedPayment(userId, '혼합 검사');
     await service.updateSharingSettings(userId, {
       textSharingEnabled: true,
@@ -128,7 +129,7 @@ describeWithDatabase('Family internal services (isolated PostgreSQL)', () => {
       await tx.$executeRaw`ALTER TABLE analysis_requests ADD COLUMN IF NOT EXISTS "textResult" JSONB`;
       await tx.$executeRaw`INSERT INTO analysis_requests
         (id, "userId", type, status, "requestHash", "createdAt", "completedAt", "expiresAt", "aiRiskLevel", "textResult")
-        SELECT gen_random_uuid(), ${userId}, 'TEXT', 'COMPLETED', 'test', now(),
+        SELECT gen_random_uuid(), ${userId}::uuid, 'TEXT', 'COMPLETED', 'test', now(),
           now() - age * interval '1 second', now() + interval '1 day', risk, result
         FROM (VALUES (4, 'SAFE', '{"sourceType":"TEXT"}'::jsonb),
           (3, 'DANGER', '{"sourceType":"SCREEN_CROP"}'::jsonb),

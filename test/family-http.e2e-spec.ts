@@ -46,6 +46,20 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
     return 'Bearer ' + app.get(AuthTokenService).issueAccess(userId, id);
   };
   const api = () => request(app.getHttpServer());
+  const ensureUser = (id: string, nickname = '가족') =>
+    prisma.user.upsert({
+      where: { id },
+      update: { nickname },
+      create: { id, nickname },
+    });
+  const provision = async (id: string, name: string) => {
+    await ensureUser(id);
+    return family.provisionForVerifiedPayment(id, name);
+  };
+  const accept = async (id: string, ip: string, code: string) => {
+    await ensureUser(id);
+    return family.acceptInvitation(id, ip, code);
+  };
 
   beforeAll(async () => {
     process.env.DATABASE_URL = databaseUrl;
@@ -129,7 +143,7 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
       })
       .expect(201);
     const token = 'Bearer ' + result.accessToken;
-    await family.provisionForVerifiedPayment(result.user.id, '로그아웃 가족');
+    await provision(result.user.id, '로그아웃 가족');
     const second = await sign(result.user.id);
     await api()
       .get('/api/family/dashboard')
@@ -180,7 +194,7 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
 
   it('shows unjoined state and restricts dashboard and members to the caller’s family', async () => {
     const ownerId = randomUUID();
-    const group = await family.provisionForVerifiedPayment(
+    const group = await provision(
       ownerId,
       '공유 가족',
     );
@@ -212,6 +226,7 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
           members: [
             {
               memberId: ownerId,
+              name: '가족',
               role: 'ADMIN',
               joinedAt: expect.any(String),
               recentAnalysisAt: null,
@@ -229,6 +244,7 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
         expect(body.result).toEqual([
           {
             memberId: ownerId,
+            name: '가족',
             role: 'ADMIN',
             joinedAt: expect.any(String),
             recentAnalysisAt: null,
@@ -241,7 +257,7 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
 
   it('reissues, verifies without consuming, and accepts exactly once over HTTP', async () => {
     const ownerId = randomUUID();
-    const group = await family.provisionForVerifiedPayment(
+    const group = await provision(
       ownerId,
       '초대 가족',
     );
@@ -320,7 +336,7 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
 
   it('rejects expired codes like unknown codes and sends Retry-After at five failures', async () => {
     const ownerId = randomUUID();
-    await family.provisionForVerifiedPayment(ownerId, '만료 가족');
+    await provision(ownerId, '만료 가족');
     const invitation = await family.issueInvitation(ownerId);
     await prisma.familyInvitation.update({
       where: { id: invitation.invitationId },
@@ -348,7 +364,7 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
 
   it('records only the caller’s consent and keeps the first timestamp after disabling', async () => {
     const ownerId = randomUUID();
-    await family.provisionForVerifiedPayment(ownerId, '공유 설정');
+    await provision(ownerId, '공유 설정');
     process.env.FAMILY_SHARING_CONSENT_VERSION = 'family-test-v1';
     const auth = await sign(ownerId);
     const path = '/api/family/sharing-settings';
@@ -414,7 +430,7 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
 
   it('keeps legacy reads and withdrawal compatible without granting either scope', async () => {
     const owner = randomUUID();
-    await family.provisionForVerifiedPayment(owner, '기존 앱');
+    await provision(owner, '기존 앱');
     const auth = await sign(owner);
     const path = '/api/family/sharing-settings';
     const patch = (data: object) =>
@@ -479,9 +495,9 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
   it('filters both family views before selecting the latest record and revokes each scope immediately', async () => {
     const admin = randomUUID();
     const userId = randomUUID();
-    await family.provisionForVerifiedPayment(admin, '유형별 공유');
+    await provision(admin, '유형별 공유');
     const { code } = await family.issueInvitation(admin);
-    await family.acceptInvitation(userId, randomUUID(), code);
+    await accept(userId, randomUUID(), code);
     const path = '/api/family/sharing-settings';
     const consentVersion = 'test-v1';
     await api()
@@ -607,9 +623,9 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
   it('returns only the latest unexpired shared completion time and hides it immediately on opt-out', async () => {
     const ownerId = randomUUID();
     const memberId = randomUUID();
-    await family.provisionForVerifiedPayment(ownerId, '검사 상태');
+    await provision(ownerId, '검사 상태');
     const invitation = await family.issueInvitation(ownerId);
-    await family.acceptInvitation(
+    await accept(
       memberId,
       'analysis-test-ip',
       invitation.code,
@@ -652,6 +668,7 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
       .expect(({ body }) =>
         expect(body.result[1]).toEqual({
           memberId,
+          name: '가족',
           role: 'MEMBER',
           joinedAt: expect.any(String),
           recentAnalysisAt: completedAt.toISOString(),
@@ -670,9 +687,9 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
   it('persists group sync modes for admins and personal alert preferences for each member', async () => {
     const ownerId = randomUUID();
     const memberId = randomUUID();
-    await family.provisionForVerifiedPayment(ownerId, '알림 설정');
+    await provision(ownerId, '알림 설정');
     const invitation = await family.issueInvitation(ownerId);
-    const joined = await family.acceptInvitation(
+    const joined = await accept(
       memberId,
       'settings-test-ip',
       invitation.code,
@@ -738,9 +755,9 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
   it('reads safe-code status as a member and fails closed without a reauthentication provider', async () => {
     const ownerId = randomUUID();
     const memberId = randomUUID();
-    const group = await family.provisionForVerifiedPayment(ownerId, '암구호');
+    const group = await provision(ownerId, '암구호');
     const invitation = await family.issueInvitation(ownerId);
-    await family.acceptInvitation(
+    await accept(
       memberId,
       'safe-code-test-ip',
       invitation.code,
@@ -827,7 +844,7 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
 
   it('applies hourly and KST daily visibility cutoffs and masks unrecognized provider values', async () => {
     const ownerId = randomUUID();
-    await family.provisionForVerifiedPayment(ownerId, '예약 공개');
+    await provision(ownerId, '예약 공개');
     await family.updateSharingSettings(ownerId, {
       imageSharingEnabled: true,
       consentVersion: 'test-v1',
@@ -934,7 +951,7 @@ describeWithDatabase('Family HTTP API (PostgreSQL)', () => {
     const familyPaths = Object.keys(doc.paths).filter(
       (path) => path === '/api/family' || path.startsWith('/api/family/'),
     );
-    expect(familyPaths).toHaveLength(10);
+    expect(familyPaths).toHaveLength(12);
     for (const path of familyPaths) {
       const operations = doc.paths[path];
       for (const operation of [
