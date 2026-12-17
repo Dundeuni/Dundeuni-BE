@@ -7,8 +7,11 @@ Swagger는 `/api/docs`에서 제공한다. 모든 라우트는 `Authorization: B
 | 메서드 | 경로 | 성공 | result |
 | --- | --- | --- | --- |
 | GET | /api/family | 200 | 내 가족 정보. 미가입 시 null |
+| POST | /api/family | 201 | `{"name":"든든이 가족"}`로 그룹 생성, 생성자는 ADMIN. 이미 가입 시 409 |
 | GET | /api/family/dashboard | 200 | 가족 ID, 이름, 역할, 정원 및 구성원 |
 | GET | /api/family/members | 200 | 같은 가족의 구성원 ID, 역할, 가입 시각과 공유된 최신 검사 시각 배열 |
+| DELETE | /api/family/members/{memberId} | 200 | 관리자가 같은 그룹의 일반 구성원 연결 해제. 계정과 검사 기록은 유지 |
+| DELETE | /api/family/membership | 200 | 일반 구성원 본인 탈퇴. 관리자 탈퇴는 허용하지 않음 |
 | POST | /api/family/invitations | 201 | invitationId, code, expiresAt |
 | POST | /api/family/invitations/verify | 200 | 가족명, 현재/최대 인원, 남은 자리, expiresAt |
 | POST | /api/family/invitations/accept | 201 | familyId, role, sharingEnabled, textSharingEnabled, imageSharingEnabled |
@@ -17,7 +20,9 @@ Swagger는 `/api/docs`에서 제공한다. 모든 라우트는 `Authorization: B
 
 초대 처리에는 모든 인스턴스에 같은 `FAMILY_INVITATION_SECRET`이 필요하다. IP 판정은 Express의 요청 IP를 사용한다. 프록시 뒤에서 운영할 경우 실제 연결 토폴로지에 맞게 신뢰 프록시를 구성해야 한다.
 
-P0 필드명은 현재 Swagger 기준이다. Notion 계약은 권한 문제로 대조하지 못했다. 표시명과 방장 표시명은 사용자 프로필 연동, 초대 링크는 공유 도메인 정책, 월 검사 이용량과 갱신일은 서버 구독·이용량 연동이 필요하다. 그룹 생성은 검증된 결제 서버가 호출하는 내부 경로를 사용한다.
+멤버 및 대시보드의 각 구성원은 실제 `User.nickname`에서 가져온 `name`을 포함하며 기존 `memberId`는 유지한다. 이름 누락은 DB 스키마에서 허용하지 않는다. 표시명과 방장 표시명 외에 초대 링크, 월 검사 이용량과 갱신일은 후속 연동 범위다.
+
+그룹 생성 요청 예: `{"name":"든든이 가족"}`. 성공 시 `familyId`, `familyName`, `role: ADMIN`, 인원 제한 필드를 반환한다. 이후 `POST /api/family/invitations`로 코드를 발급하고 가입자는 verify 후 accept를 호출한다. DELETE 연결 해제·탈퇴 성공은 변경 여부를 나타낸다. 재가입 시 새 FamilyMember가 생성되므로 공유 설정은 기본 OFF다.
 
 ## P1 설정
 

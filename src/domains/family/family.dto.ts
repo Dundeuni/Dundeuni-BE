@@ -9,6 +9,18 @@ import {
   ValidateIf,
 } from 'class-validator';
 
+export class CreateFamilyDto {
+  @ApiProperty({ example: '든든이 가족', maxLength: 100 })
+  @IsString()
+  @MaxLength(100)
+  name!: string;
+}
+
+export class DisconnectMemberDto {
+  @ApiProperty()
+  disconnected!: boolean;
+}
+
 export class InvitationCodeDto {
   @ApiProperty({ example: 'DN-8842-FAM', pattern: '^DN-[0-9]{4}-FAM$' })
   @IsString()
@@ -41,6 +53,9 @@ export class FamilyDto extends FamilyCapacityDto {
 export class FamilyMemberDto {
   @ApiProperty()
   memberId!: string;
+
+  @ApiProperty({ description: '사용자 계정의 nickname' })
+  name!: string;
 
   @ApiProperty({ enum: FamilyRole })
   role!: FamilyRole;
